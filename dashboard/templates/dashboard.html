@@ -1,0 +1,178 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Stock Analyzer - Dashboard</title>
+    <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}?v=10">
+</head>
+<body>
+    <div class="container">
+        <!-- Header -->
+        <header class="header">
+            <div class="header-content">
+                <h1>Stock Analyzer Dashboard</h1>
+                <p class="subtitle">RSS Feed Analysis &amp; Market Intelligence</p>
+            </div>
+            <div class="header-status">
+                <span class="status-light" id="statusLight"></span>
+                <span id="statusText">Connecting...</span>
+            </div>
+        </header>
+
+        <!-- Stats Cards -->
+        <section class="stats-grid" id="statsGrid">
+            <div class="stat-card">
+                <div class="stat-icon">&#128200;</div>
+                <div class="stat-content">
+                    <div class="stat-value" id="totalEntries">0</div>
+                    <div class="stat-label">RSS Entries</div>
+                </div>
+            </div>
+            
+            <div class="stat-card bullish">
+                <div class="stat-icon">&#127970;</div>
+                <div class="stat-content">
+                    <div class="stat-value" id="totalCompanies">0</div>
+                    <div class="stat-label">Companies</div>
+                </div>
+            </div>
+            
+            <div class="stat-card">
+                <div class="stat-icon">&#128196;</div>
+                <div class="stat-content">
+                    <div class="stat-value" id="totalFiles">0</div>
+                    <div class="stat-label">Files Processed</div>
+                </div>
+            </div>
+            
+            <div class="stat-card accent">
+                <div class="stat-icon">&#128279;</div>
+                <div class="stat-content">
+                    <div class="stat-value" id="entriesWithSymbols">0</div>
+                    <div class="stat-label">Unique Symbols</div>
+                </div>
+            </div>
+        </section>
+
+        <!-- Tab Navigation -->
+        <div class="tab-nav">
+            <button class="tab-btn active" data-tab="entries">RSS Entries</button>
+            <button class="tab-btn" data-tab="companies">Companies</button>
+            <button class="tab-btn" data-tab="top-stocks">Top Stocks</button>
+            <button class="tab-btn" data-tab="files">Files</button>
+            <button class="tab-btn" data-tab="alerts">Alerts</button>
+        </div>
+
+        <!-- Tab Content -->
+        <div class="tab-content">
+            <!-- RSS Entries Tab -->
+            <section class="card tab-pane active" id="tab-entries">
+                <h2>Latest Data Snapshots <small style="font-weight:normal;color:#6b7280;font-size:0.6em">(click a row to see details)</small></h2>
+                <div class="table-container">
+                    <table class="data-table" id="entriesTable">
+                        <thead>
+                            <tr>
+                                <th style="width:30px"></th>
+                                <th style="width:110px">Symbol</th>
+                                <th>Title</th>
+                                <th style="width:130px">Category</th>
+                                <th style="width:70px">Source</th>
+                                <th style="width:160px">File</th>
+                                <th style="width:120px">Pub Date</th>
+                                <th style="width:120px">Created</th>
+                            </tr>
+                        </thead>
+                        <tbody id="entriesTableBody">
+                            <tr><td colspan="8" class="loading">Loading...</td></tr>
+                        </tbody>
+                    </table>
+                </div>
+            </section>
+
+            <!-- Companies Tab -->
+            <section class="card tab-pane" id="tab-companies">
+                <h2>Tracked Companies</h2>
+                <div class="table-container">
+                    <table class="data-table">
+                        <thead>
+                            <tr>
+                                <th>Symbol</th>
+                                <th>Company Name</th>
+                                <th>Sector</th>
+                                <th>Exchange</th>
+                                <th>ISIN</th>
+                                <th>BSE Code</th>
+                                <th>Entries</th>
+                            </tr>
+                        </thead>
+                        <tbody id="companiesTableBody">
+                            <tr><td colspan="7" class="loading">Loading...</td></tr>
+                        </tbody>
+                    </table>
+                </div>
+            </section>
+
+            <!-- Top Stocks Tab -->
+            <section class="card tab-pane" id="tab-top-stocks">
+                <h2>Stock Ratings <small style="font-weight:normal;color:#6b7280;font-size:0.6em">(ranked by filing value, click to see filings)</small></h2>
+                <div class="table-container">
+                    <table class="data-table" id="topStocksTable">
+                        <thead>
+                            <tr>
+                                <th style="width:30px"></th>
+                                <th style="width:40px">#</th>
+                                <th style="width:100px">Symbol</th>
+                                <th>Company</th>
+                                <th style="width:120px">Rating</th>
+                                <th style="width:90px">Filings</th>
+                                <th style="width:80px">Source</th>
+                                <th style="width:110px">Top Signal</th>
+                                <th style="width:80px">Activity</th>
+                            </tr>
+                        </thead>
+                        <tbody id="topStocksTableBody">
+                            <tr><td colspan="9" class="loading">Loading...</td></tr>
+                        </tbody>
+                    </table>
+                </div>
+            </section>
+
+            <!-- Files Tab -->
+            <section class="card tab-pane" id="tab-files">
+                <h2>Processed Files</h2>
+                <div class="table-container">
+                    <table class="data-table">
+                        <thead>
+                            <tr>
+                                <th>File</th>
+                                <th>Status</th>
+                                <th>Last Modified</th>
+                            </tr>
+                        </thead>
+                        <tbody id="filesTableBody">
+                            <tr><td colspan="3" class="loading">Loading...</td></tr>
+                        </tbody>
+                    </table>
+                </div>
+            </section>
+
+            <!-- Alerts Tab -->
+            <section class="card tab-pane" id="tab-alerts">
+                <h2>Recent Alerts</h2>
+                <div class="alerts-container" id="alertsContainer">
+                    <div class="loading">Loading alerts...</div>
+                </div>
+            </section>
+        </div>
+
+        <!-- Footer -->
+        <footer class="footer">
+            <p>Stock Analyzer System v1.0 | Last Updated: <span id="lastUpdate">--:--:--</span></p>
+            <p><small>Data refreshes every 10 seconds | RSS feeds: 27 sources</small></p>
+        </footer>
+    </div>
+
+    <script src="{{ url_for('static', filename='dashboard.js') }}?v=10"></script>
+</body>
+</html>

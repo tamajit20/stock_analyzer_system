@@ -1,0 +1,21 @@
+# Stock Analyzer System Requirements
+# Python 3.9+
+
+# Core dependencies
+apscheduler>=3.10.4              # Job scheduling
+pandas>=2.0.3                    # Data processing
+requests>=2.31.0                 # HTTP requests
+lxml>=4.9.3                      # XML parsing
+python-dateutil>=2.8.2          # Date utilities
+
+# Database
+pyodbc>=4.0.35                   # SQL Server connector
+
+# Web Dashboard
+flask>=3.0.0                     # Dashboard web server
+
+# Filing content extraction
+pdfplumber>=0.10.0               # PDF text extraction
+
+# Utilities
+python-dotenv>=1.0.0            # Environment variables

@@ -1,0 +1,116 @@
+2026-04-16 00:31:41,675 - stock_analyzer - INFO - Logging initialized: stock_analyzer
+2026-04-16 00:31:41,675 - stock_analyzer - INFO - Initializing Stock Analyzer System v1.0
+2026-04-16 00:31:41,771 - stock_analyzer - INFO - Application initialized successfully
+2026-04-16 00:31:41,772 - stock_analyzer - INFO - Starting application...
+2026-04-16 00:31:41,772 - stock_analyzer - INFO - TEST MODE ENABLED - Running single cycle
+2026-04-16 00:31:41,772 - stock_analyzer - INFO - === Starting Sync Cycle #1 ===
+2026-04-16 00:31:41,772 - stock_analyzer - INFO - Step 0: Downloading RSS feeds from URLs...
+2026-04-16 00:31:48,155 - stock_analyzer - INFO -   Downloaded 30 RSS feeds
+2026-04-16 00:31:48,156 - stock_analyzer - INFO - Step 1: Scanning and syncing files...
+2026-04-16 00:31:48,651 - stock_analyzer - INFO -   Found 27 files to process
+2026-04-16 00:31:48,652 - stock_analyzer - INFO - Step 2: Parsing files...
+2026-04-16 00:31:51,317 - stock_analyzer - INFO -   Parsed 2296 records total
+2026-04-16 00:31:51,317 - stock_analyzer - INFO - Step 2.5: Archiving processed files...
+2026-04-16 00:31:51,521 - stock_analyzer - INFO -   Archived 27 files, 0 failures
+2026-04-16 00:31:51,521 - stock_analyzer - INFO - Step 3: De-duplicating records...
+2026-04-16 00:31:52,426 - stock_analyzer - INFO -   De-duplication: 2296 -> 2254 unique
+2026-04-16 00:31:52,426 - stock_analyzer - INFO - Step 4: Storing records...
+2026-04-16 00:33:28,406 - stock_analyzer - INFO -   Stored 100 records, skipped 2154 (no symbol)
+2026-04-16 00:33:28,406 - stock_analyzer - INFO - Step 5: Calculating signals...
+2026-04-16 00:33:28,430 - stock_analyzer - INFO -   Generated 0 signals
+2026-04-16 00:33:28,431 - stock_analyzer - INFO - Sync Cycle Timing Report
+========================================
+download_start................   0.00s
+download_end..................   6.38s
+file_sync_start...............   6.38s
+file_sync_end.................   6.88s
+parsing_start.................   6.88s
+parsing_end...................   9.54s
+archive_start.................   9.54s
+archive_end...................   9.75s
+dedup_start...................   9.75s
+dedup_end.....................  10.65s
+storage_start.................  10.65s
+storage_end................... 106.63s
+signal_start.................. 106.63s
+signal_end.................... 106.66s
+cleanup....................... 106.66s
+----------------------------------------
+Total......................... 106.66s
+========================================
+2026-04-16 00:33:28,431 - stock_analyzer - INFO - === Sync Cycle #1 Complete ===
+
+2026-04-16 00:55:52,522 - stock_analyzer - INFO - Logging initialized: stock_analyzer
+2026-04-16 00:56:03,606 - stock_analyzer - INFO - Logging initialized: stock_analyzer
+2026-04-16 14:37:07,286 - stock_analyzer - INFO - Logging initialized: stock_analyzer
+2026-04-16 14:37:43,264 - stock_analyzer - INFO - Logging initialized: stock_analyzer
+2026-04-16 14:37:43,266 - stock_analyzer - INFO - Initializing Stock Analyzer System v1.0
+2026-04-16 14:37:43,458 - stock_analyzer - INFO - Application initialized successfully
+2026-04-16 14:37:43,458 - stock_analyzer - INFO - === Starting Sync Cycle #1 ===
+2026-04-16 14:37:43,458 - stock_analyzer - INFO - Step 0: Downloading RSS feeds from URLs...
+2026-04-16 14:37:51,858 - stock_analyzer - INFO -   Downloaded 30 RSS feeds
+2026-04-16 14:37:51,858 - stock_analyzer - INFO - Step 1: Scanning and syncing files...
+2026-04-16 14:37:56,036 - stock_analyzer - INFO -   Found 29 files to process
+2026-04-16 14:37:56,036 - stock_analyzer - INFO - Step 2: Parsing files...
+2026-04-16 14:38:11,605 - stock_analyzer - INFO -   Parsed 8355 records total
+2026-04-16 14:38:11,605 - stock_analyzer - INFO - Step 2.5: Archiving processed files...
+2026-04-16 14:38:11,928 - stock_analyzer - INFO -   Archived 29 files, 0 failures
+2026-04-16 14:38:11,930 - stock_analyzer - INFO - Step 3: De-duplicating records...
+2026-04-16 14:38:15,747 - stock_analyzer - INFO -   De-duplication: 8355 -> 8310 unique
+2026-04-16 14:38:15,747 - stock_analyzer - INFO - Step 4: Storing records...
+2026-04-16 14:40:42,794 - stock_analyzer - INFO - Logging initialized: stock_analyzer
+2026-04-16 14:40:42,794 - stock_analyzer - INFO - Initializing Stock Analyzer System v1.0
+2026-04-16 14:40:42,887 - stock_analyzer - INFO - Application initialized successfully
+2026-04-16 14:40:42,887 - stock_analyzer - INFO - === Starting Sync Cycle #1 ===
+2026-04-16 14:40:42,888 - stock_analyzer - INFO - Step 0: Downloading RSS feeds from URLs...
+2026-04-16 14:40:54,438 - stock_analyzer - INFO -   Downloaded 30 RSS feeds
+2026-04-16 14:40:54,438 - stock_analyzer - INFO - Step 1: Scanning and syncing files...
+2026-04-16 14:40:55,033 - stock_analyzer - INFO -   Found 12 files to process
+2026-04-16 14:40:55,033 - stock_analyzer - INFO - Step 2: Parsing files...
+2026-04-16 14:41:10,591 - stock_analyzer - INFO -   Parsed 8675 records total
+2026-04-16 14:41:10,591 - stock_analyzer - INFO - Step 2.5: Archiving processed files...
+2026-04-16 14:41:10,754 - stock_analyzer - INFO -   Archived 12 files, 0 failures
+2026-04-16 14:41:10,754 - stock_analyzer - INFO - Step 3: De-duplicating records...
+2026-04-16 14:41:14,761 - stock_analyzer - INFO -   De-duplication: 8675 -> 8647 unique
+2026-04-16 14:41:14,761 - stock_analyzer - INFO - Step 4: Storing records...
+2026-04-16 14:46:39,260 - stock_analyzer - INFO - Logging initialized: stock_analyzer
+2026-04-16 14:46:39,260 - stock_analyzer - INFO - Initializing Stock Analyzer System v1.0
+2026-04-16 14:46:39,343 - stock_analyzer - INFO - Application initialized successfully
+2026-04-16 14:46:39,343 - stock_analyzer - INFO - === Starting Sync Cycle #1 ===
+2026-04-16 14:46:39,344 - stock_analyzer - INFO - Step 0: Downloading RSS feeds from URLs...
+2026-04-16 14:47:14,927 - stock_analyzer - INFO -   Downloaded 30 RSS feeds
+2026-04-16 14:47:14,927 - stock_analyzer - INFO - Step 1: Scanning and syncing files...
+2026-04-16 14:47:15,861 - stock_analyzer - INFO -   Found 26 files to process
+2026-04-16 14:47:15,862 - stock_analyzer - INFO - Step 2: Parsing files...
+2026-04-16 14:47:32,703 - stock_analyzer - INFO -   Parsed 9025 records total
+2026-04-16 14:47:32,704 - stock_analyzer - INFO - Step 2.5: Archiving processed files...
+2026-04-16 14:47:32,925 - stock_analyzer - INFO -   Archived 26 files, 0 failures
+2026-04-16 14:47:32,925 - stock_analyzer - INFO - Step 3: De-duplicating records...
+2026-04-16 14:47:37,825 - stock_analyzer - INFO -   De-duplication: 9025 -> 8983 unique
+2026-04-16 14:47:37,825 - stock_analyzer - INFO - Step 4: Storing records...
+2026-04-16 14:53:41,316 - stock_analyzer - INFO -   Stored 366 records, skipped 8617 (no symbol)
+2026-04-16 14:53:41,316 - stock_analyzer - INFO - Step 5: Calculating signals...
+2026-04-16 14:53:41,381 - stock_analyzer - INFO -   Generated 0 signals
+2026-04-16 14:53:41,386 - stock_analyzer - INFO - Sync Cycle Timing Report
+========================================
+download_start................   0.00s
+download_end..................  35.58s
+file_sync_start...............  35.58s
+file_sync_end.................  36.52s
+parsing_start.................  36.52s
+parsing_end...................  53.36s
+archive_start.................  53.36s
+archive_end...................  53.58s
+dedup_start...................  53.58s
+dedup_end.....................  58.48s
+storage_start.................  58.48s
+storage_end................... 421.97s
+signal_start.................. 421.97s
+signal_end.................... 422.04s
+cleanup....................... 422.04s
+----------------------------------------
+Total......................... 422.04s
+========================================
+2026-04-16 14:53:41,387 - stock_analyzer - INFO - === Sync Cycle #1 Complete ===
+
+2026-04-16 15:54:16,999 - stock_analyzer - INFO - Logging initialized: stock_analyzer

@@ -1,0 +1,809 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Stock Analyzer System — Workflow Guide</title>
+    <style>
+        :root {
+            --bg: #0f172a;
+            --surface: #1e293b;
+            --surface2: #334155;
+            --border: #475569;
+            --text: #e2e8f0;
+            --text-dim: #94a3b8;
+            --accent: #38bdf8;
+            --green: #4ade80;
+            --yellow: #fbbf24;
+            --red: #f87171;
+            --orange: #fb923c;
+            --purple: #a78bfa;
+        }
+
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+
+        body {
+            font-family: 'Segoe UI', system-ui, -apple-system, sans-serif;
+            background: var(--bg);
+            color: var(--text);
+            line-height: 1.6;
+            padding: 0;
+        }
+
+        .header {
+            background: linear-gradient(135deg, #1e3a5f 0%, #0f172a 100%);
+            border-bottom: 2px solid var(--accent);
+            padding: 40px 0;
+            text-align: center;
+        }
+        .header h1 {
+            font-size: 2.2rem;
+            color: var(--accent);
+            margin-bottom: 8px;
+        }
+        .header p {
+            color: var(--text-dim);
+            font-size: 1.1rem;
+        }
+
+        .container {
+            max-width: 1100px;
+            margin: 0 auto;
+            padding: 30px 24px;
+        }
+
+        .section {
+            background: var(--surface);
+            border: 1px solid var(--border);
+            border-radius: 12px;
+            padding: 28px;
+            margin-bottom: 28px;
+        }
+
+        h2 {
+            color: var(--accent);
+            font-size: 1.5rem;
+            margin-bottom: 16px;
+            padding-bottom: 8px;
+            border-bottom: 1px solid var(--surface2);
+        }
+        h3 {
+            color: var(--green);
+            font-size: 1.15rem;
+            margin: 20px 0 10px 0;
+        }
+        h4 {
+            color: var(--yellow);
+            font-size: 1rem;
+            margin: 14px 0 6px 0;
+        }
+
+        p { margin-bottom: 10px; }
+
+        table {
+            width: 100%;
+            border-collapse: collapse;
+            margin: 12px 0 18px 0;
+            font-size: 0.92rem;
+        }
+        th {
+            background: var(--surface2);
+            color: var(--accent);
+            text-align: left;
+            padding: 10px 14px;
+            font-weight: 600;
+            border: 1px solid var(--border);
+        }
+        td {
+            padding: 9px 14px;
+            border: 1px solid var(--border);
+            vertical-align: top;
+        }
+        tr:nth-child(even) { background: rgba(51, 65, 85, 0.3); }
+        tr:hover { background: rgba(56, 189, 248, 0.07); }
+
+        .badge {
+            display: inline-block;
+            padding: 2px 10px;
+            border-radius: 12px;
+            font-size: 0.8rem;
+            font-weight: 600;
+        }
+        .badge-green { background: rgba(74, 222, 128, 0.15); color: var(--green); }
+        .badge-yellow { background: rgba(251, 191, 36, 0.15); color: var(--yellow); }
+        .badge-red { background: rgba(248, 113, 113, 0.15); color: var(--red); }
+        .badge-blue { background: rgba(56, 189, 248, 0.15); color: var(--accent); }
+        .badge-purple { background: rgba(167, 139, 250, 0.15); color: var(--purple); }
+        .badge-orange { background: rgba(251, 146, 60, 0.15); color: var(--orange); }
+
+        .diagram {
+            background: #0c1222;
+            border: 1px solid var(--border);
+            border-radius: 8px;
+            padding: 20px;
+            margin: 16px 0;
+            font-family: 'Cascadia Code', 'Fira Code', 'Consolas', monospace;
+            font-size: 0.85rem;
+            line-height: 1.7;
+            overflow-x: auto;
+            white-space: pre;
+            color: var(--text-dim);
+        }
+
+        .step-flow {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+            gap: 16px;
+            margin: 16px 0;
+        }
+        .step-card {
+            background: var(--surface2);
+            border: 1px solid var(--border);
+            border-radius: 8px;
+            padding: 16px;
+            position: relative;
+        }
+        .step-card::before {
+            content: attr(data-step);
+            position: absolute;
+            top: -10px;
+            left: 14px;
+            background: var(--accent);
+            color: var(--bg);
+            font-size: 0.75rem;
+            font-weight: 700;
+            padding: 1px 10px;
+            border-radius: 10px;
+        }
+        .step-card h4 { margin-top: 4px; color: var(--text); }
+        .step-card p { font-size: 0.9rem; color: var(--text-dim); margin-bottom: 0; }
+        .step-card ul { margin: 6px 0 0 18px; font-size: 0.88rem; color: var(--text-dim); }
+
+        .pyramid {
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            gap: 4px;
+            margin: 20px 0;
+        }
+        .pyramid-tier {
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            text-align: center;
+            border-radius: 6px;
+            padding: 12px 20px;
+            font-size: 0.9rem;
+            font-weight: 600;
+            border: 1px solid;
+        }
+        .tier-5 { width: 40%; background: rgba(167,139,250,0.12); border-color: var(--purple); color: var(--purple); }
+        .tier-4 { width: 52%; background: rgba(56,189,248,0.10); border-color: var(--accent); color: var(--accent); }
+        .tier-3 { width: 64%; background: rgba(74,222,128,0.10); border-color: var(--green); color: var(--green); }
+        .tier-2 { width: 76%; background: rgba(251,191,36,0.10); border-color: var(--yellow); color: var(--yellow); }
+        .tier-1 { width: 90%; background: rgba(251,146,60,0.10); border-color: var(--orange); color: var(--orange); }
+
+        .arrow-down {
+            color: var(--text-dim);
+            font-size: 1.2rem;
+            text-align: center;
+        }
+
+        .stat-grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+            gap: 14px;
+            margin: 16px 0;
+        }
+        .stat-card {
+            background: var(--surface2);
+            border: 1px solid var(--border);
+            border-radius: 8px;
+            padding: 16px;
+            text-align: center;
+        }
+        .stat-card .number {
+            font-size: 1.8rem;
+            font-weight: 700;
+            color: var(--accent);
+        }
+        .stat-card .label {
+            font-size: 0.85rem;
+            color: var(--text-dim);
+            margin-top: 4px;
+        }
+
+        .feed-columns {
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 20px;
+        }
+        @media (max-width: 700px) {
+            .feed-columns { grid-template-columns: 1fr; }
+        }
+
+        ol, ul { margin-left: 22px; margin-bottom: 10px; }
+        li { margin-bottom: 4px; }
+
+        code {
+            background: var(--surface2);
+            padding: 2px 7px;
+            border-radius: 4px;
+            font-family: 'Cascadia Code', 'Consolas', monospace;
+            font-size: 0.88em;
+            color: var(--yellow);
+        }
+
+        .signal-bar {
+            display: flex;
+            height: 28px;
+            border-radius: 6px;
+            overflow: hidden;
+            margin: 10px 0;
+            font-size: 0.78rem;
+            font-weight: 600;
+        }
+        .signal-bar > div { display: flex; align-items: center; justify-content: center; }
+        .sb-sell { background: #dc2626; width: 30%; }
+        .sb-watch { background: #d97706; width: 20%; }
+        .sb-hold { background: #ca8a04; width: 25%; }
+        .sb-buy { background: #16a34a; width: 10%; }
+        .sb-strong { background: #059669; width: 15%; }
+
+        .footer {
+            text-align: center;
+            padding: 30px;
+            color: var(--text-dim);
+            font-size: 0.85rem;
+            border-top: 1px solid var(--surface2);
+            margin-top: 10px;
+        }
+    </style>
+</head>
+<body>
+
+<div class="header">
+    <h1>📊 Stock Analyzer System</h1>
+    <p>Complete Workflow Guide — How the system works, in plain English</p>
+</div>
+
+<div class="container">
+
+    <!-- OVERVIEW -->
+    <div class="section">
+        <h2>What Does This System Do?</h2>
+        <p>The Stock Analyzer is an <strong>automated stock research assistant</strong> for Indian markets (NSE &amp; BSE). It continuously monitors regulatory filings, classifies them, scores their importance, and generates buy/hold/sell signals — all without any manual intervention.</p>
+
+        <div class="stat-grid">
+            <div class="stat-card"><div class="number">25</div><div class="label">RSS Feeds Monitored</div></div>
+            <div class="stat-card"><div class="number">606</div><div class="label">Companies Tracked</div></div>
+            <div class="stat-card"><div class="number">7</div><div class="label">Scheduled Jobs</div></div>
+            <div class="stat-card"><div class="number">12</div><div class="label">Database Tables</div></div>
+            <div class="stat-card"><div class="number">5 min</div><div class="label">Sync Frequency</div></div>
+            <div class="stat-card"><div class="number">11</div><div class="label">API Endpoints</div></div>
+        </div>
+    </div>
+
+    <!-- 7 SCHEDULED JOBS -->
+    <div class="section">
+        <h2>The 7 Scheduled Jobs</h2>
+        <p>The system runs <strong>7 automated jobs</strong> in the background. You never need to trigger any of them manually.</p>
+
+        <table>
+            <thead>
+                <tr>
+                    <th>#</th>
+                    <th>Job Name</th>
+                    <th>Job ID</th>
+                    <th>Schedule</th>
+                    <th>What It Does</th>
+                </tr>
+            </thead>
+            <tbody>
+                <tr>
+                    <td>1</td>
+                    <td><strong>Sync Cycle</strong></td>
+                    <td><code>sync_cycle</code></td>
+                    <td><span class="badge badge-green">Every 5 min</span></td>
+                    <td>The main workhorse — downloads RSS feeds, reads linked filing documents, classifies them, scores them, stores in database, generates buy/sell signals</td>
+                </tr>
+                <tr>
+                    <td>2</td>
+                    <td><strong>Daily Pipeline</strong></td>
+                    <td><code>daily_pipeline</code></td>
+                    <td><span class="badge badge-blue">Daily at 1:00 AM</span></td>
+                    <td>Rolls up yesterday's raw snapshots into <strong>1 row per stock per day</strong>. Then enforces retention — deletes raw data &gt;7 days, daily archives &gt;90 days, weekly archives &gt;180 days</td>
+                </tr>
+                <tr>
+                    <td>3</td>
+                    <td><strong>Weekly Pipeline</strong></td>
+                    <td><code>weekly_pipeline</code></td>
+                    <td><span class="badge badge-blue">Sunday 2:00 AM</span></td>
+                    <td>Rolls up the week's daily data into <strong>1 row per stock per week</strong>. Computes trends (UP/DOWN/FLAT), insider momentum, and FII direction</td>
+                </tr>
+                <tr>
+                    <td>4</td>
+                    <td><strong>Quarterly Pipeline</strong></td>
+                    <td><code>quarterly_pipeline</code></td>
+                    <td><span class="badge badge-purple">1st of Jan/Apr/Jul/Oct at 3:00 AM</span></td>
+                    <td>Rolls up weekly data for the previous quarter. Uses Indian fiscal year (Q1=Apr-Jun, Q2=Jul-Sep, Q3=Oct-Dec, Q4=Jan-Mar). Calculates QoQ and YoY growth</td>
+                </tr>
+                <tr>
+                    <td>5</td>
+                    <td><strong>Annual Pipeline</strong></td>
+                    <td><code>annual_pipeline</code></td>
+                    <td><span class="badge badge-purple">April 1st at 4:00 AM</span></td>
+                    <td>Rolls up all 4 quarters into one annual record. Calculates <strong>3-year CAGR</strong> for revenue and profit. Runs once per year after Indian FY ends (March 31)</td>
+                </tr>
+                <tr>
+                    <td>6</td>
+                    <td><strong>Retention Cleanup</strong></td>
+                    <td><code>weekly_cleanup</code></td>
+                    <td><span class="badge badge-yellow">Sunday 5:00 AM</span></td>
+                    <td>Deletes old system logs (&gt;30 days) and unprocessed RSS entries (&gt;7 days) to keep the database lean</td>
+                </tr>
+                <tr>
+                    <td>7</td>
+                    <td><strong>Health Check</strong></td>
+                    <td><code>hourly_healthcheck</code></td>
+                    <td><span class="badge badge-orange">Every 1 hour</span></td>
+                    <td>Checks database connectivity, counts companies and snapshots, logs a warning if anything looks wrong</td>
+                </tr>
+            </tbody>
+        </table>
+    </div>
+
+    <!-- SYNC CYCLE DETAIL -->
+    <div class="section">
+        <h2>The 5-Minute Sync Cycle — Step by Step</h2>
+        <p>This is <strong>Job 1 (sync_cycle)</strong> broken down into its 7 internal steps. This is what happens every 5 minutes:</p>
+
+        <div class="step-flow">
+            <div class="step-card" data-step="STEP 0">
+                <h4>Download RSS Feeds</h4>
+                <p>Connects to <strong>25 RSS feed URLs</strong> on the internet (8 BSE + 17 NSE) and downloads XML files.</p>
+                <ul>
+                    <li>Timeout: 30 sec per feed</li>
+                    <li>Skips empty responses (&lt;100 bytes)</li>
+                    <li>Saves to local folders</li>
+                </ul>
+            </div>
+            <div class="step-card" data-step="STEP 1">
+                <h4>Scan &amp; Sync Files</h4>
+                <p>Scans <strong>5 sync folders</strong> for new or changed files.</p>
+                <ul>
+                    <li>Patterns: *.xml, *.xbrl</li>
+                    <li>Compares MD5 hashes to skip already-processed files</li>
+                </ul>
+            </div>
+            <div class="step-card" data-step="STEP 2">
+                <h4>Parse XML Files</h4>
+                <p>Reads each XML file and extracts individual RSS entries.</p>
+                <ul>
+                    <li>Extracts: title, link, description, pub_date, symbol</li>                    <li>Tags each record with <strong>exchange</strong> (NSE/BSE) and <strong>source filename</strong></li>
+                    <li>BSE: also extracts <code>&lt;scripcode&gt;</code> for symbol lookup via ISIN cross-reference</li>                    <li>Updates file_manifest with "PROCESSED" status</li>
+                </ul>
+            </div>
+            <div class="step-card" data-step="STEP 2.5">
+                <h4>Archive Processed Files</h4>
+                <p>Moves successfully parsed files to an archive folder to prevent re-processing in the next cycle.</p>
+            </div>
+            <div class="step-card" data-step="STEP 3">
+                <h4>De-duplication</h4>
+                <p>Removes duplicate entries across all parsed files using <strong>symbol + link</strong> as the unique key.</p>
+            </div>
+            <div class="step-card" data-step="STEP 4">
+                <h4>Store Records</h4>
+                <p>The most important step — for each unique record:</p>
+                <ul>
+                    <li>Ensures company exists in master table</li>
+                    <li><strong>Downloads the actual filing</strong> from the link URL (PDF/XML/ZIP, up to 10 MB)</li>
+                    <li>Extracts text (up to 5,000 chars)</li>
+                    <li>Classifies &amp; scores the filing (0–100)</li>
+                    <li>Saves everything to database</li>
+                </ul>
+            </div>
+            <div class="step-card" data-step="STEP 5">
+                <h4>Calculate Signals</h4>
+                <p>Combines insider activity (30%), financial health (25%), FII holdings (25%), and governance (20%) to generate buy/hold/sell signals.</p>
+            </div>
+        </div>
+    </div>
+
+    <!-- FILING CLASSIFICATION -->
+    <div class="section">
+        <h2>How Filings Are Classified &amp; Scored</h2>
+        <p>When the system downloads a filing from its link, it runs the content through <strong>30+ keyword rules</strong> and <strong>9 deep category analyzers</strong>:</p>
+
+        <table>
+            <thead>
+                <tr><th>Analyzer</th><th>What It Detects</th><th>Score Range</th></tr>
+            </thead>
+            <tbody>
+                <tr><td>Credit Rating</td><td>Upgrade / Downgrade / Reaffirmation / Default / Withdrawn + outlook</td><td>15–90</td></tr>
+                <tr><td>Board Meeting</td><td>High-impact agenda: fund raising, buyback, dividend, acquisition</td><td>+5 to +15 boost</td></tr>
+                <tr><td>Buyback</td><td>Number of shares bought back</td><td>60–85</td></tr>
+                <tr><td>Order Win</td><td>Order value: ≥₹100 Cr (90), ₹10-100 Cr (80), &lt;₹10 Cr (65)</td><td>65–90</td></tr>
+                <tr><td>Promoter Pledge</td><td>Release (70) vs Creation (25) vs NDU (40)</td><td>25–70</td></tr>
+                <tr><td>Financial Results</td><td>Profit &amp; Growth (85) vs Loss &amp; Decline (55)</td><td>55–85</td></tr>
+                <tr><td>Dividend</td><td>Interim (72), Final (72), Special (78), Declared (75)</td><td>72–78</td></tr>
+                <tr><td>Director Change</td><td>Routine (42) vs Key Resignation (50) vs Open Offer (60)</td><td>42–60</td></tr>
+                <tr><td>Rumour</td><td>Confirmed (60) vs Denied (45)</td><td>45–60</td></tr>
+            </tbody>
+        </table>
+
+        <h3>Time Decay — Older News Matters Less</h3>
+        <p>Every filing score is multiplied by a time decay factor based on its age:</p>
+        <table>
+            <thead><tr><th>Age of Filing</th><th>Score Multiplier</th><th>Example: Score 80 becomes</th></tr></thead>
+            <tbody>
+                <tr><td>0–3 months</td><td><span class="badge badge-green">× 1.00</span> (full value)</td><td>80</td></tr>
+                <tr><td>3–6 months</td><td><span class="badge badge-blue">× 0.75</span></td><td>60</td></tr>
+                <tr><td>6–12 months</td><td><span class="badge badge-yellow">× 0.50</span></td><td>40</td></tr>
+                <tr><td>1–2 years</td><td><span class="badge badge-orange">× 0.25</span></td><td>20</td></tr>
+                <tr><td>2+ years</td><td><span class="badge badge-red">× 0.05</span> (nearly irrelevant)</td><td>4</td></tr>
+            </tbody>
+        </table>
+    </div>
+
+    <!-- SIGNAL SCORING -->
+    <div class="section">
+        <h2>How Buy/Sell Signals Are Generated</h2>
+        <p>The system combines <strong>4 factors</strong> with different weights:</p>
+
+        <table>
+            <thead><tr><th>Factor</th><th>Weight</th><th>What It Measures</th></tr></thead>
+            <tbody>
+                <tr><td>🏢 Insider Activity</td><td><strong>30%</strong></td><td>Are directors and promoters buying or selling shares?</td></tr>
+                <tr><td>📈 Financial Health</td><td><strong>25%</strong></td><td>Revenue, profit, EPS growth, margins, debt levels</td></tr>
+                <tr><td>🌍 FII Holdings</td><td><strong>25%</strong></td><td>Are foreign institutional investors entering or exiting?</td></tr>
+                <tr><td>🏛️ Governance</td><td><strong>20%</strong></td><td>BRSR score, related-party transactions, regulatory violations</td></tr>
+            </tbody>
+        </table>
+
+        <h3>Time Window Weighting</h3>
+        <p>Recent data matters more than old data:</p>
+        <table>
+            <thead><tr><th>Window</th><th>Weight</th><th>Meaning</th></tr></thead>
+            <tbody>
+                <tr><td>Last 2 days</td><td><strong>40%</strong></td><td>Most recent news matters most</td></tr>
+                <tr><td>Last 7 days</td><td><strong>30%</strong></td><td>Confirmed trends</td></tr>
+                <tr><td>Last 30 days</td><td><strong>20%</strong></td><td>Medium-term context</td></tr>
+                <tr><td>Last 90 days</td><td><strong>10%</strong></td><td>Background context</td></tr>
+            </tbody>
+        </table>
+
+        <h3>Signal Classification</h3>
+        <div class="signal-bar">
+            <div class="sb-sell">0–29 SELL</div>
+            <div class="sb-watch">30–49 WATCH</div>
+            <div class="sb-hold">50–74 HOLD</div>
+            <div class="sb-buy">75–84 BUY</div>
+            <div class="sb-strong">85–100 BUY STRONG</div>
+        </div>
+        <table>
+            <thead><tr><th>Score Range</th><th>Signal</th><th>Meaning</th></tr></thead>
+            <tbody>
+                <tr><td>85–100</td><td><span class="badge badge-green">BUY STRONG</span></td><td>Very high confidence opportunity</td></tr>
+                <tr><td>75–84</td><td><span class="badge badge-green">BUY</span></td><td>Strong positive indicators</td></tr>
+                <tr><td>50–74</td><td><span class="badge badge-yellow">HOLD</span></td><td>Mixed signals, wait and watch</td></tr>
+                <tr><td>30–49</td><td><span class="badge badge-orange">WATCH</span></td><td>Some potential, monitor closely</td></tr>
+                <tr><td>0–29</td><td><span class="badge badge-red">SELL</span></td><td>Negative indicators dominate</td></tr>
+            </tbody>
+        </table>
+    </div>
+
+    <!-- DATA PYRAMID -->
+    <div class="section">
+        <h2>The Data Pyramid — 5 Tiers of Storage</h2>
+        <p>Data flows <strong>upward</strong> through this pyramid over time. Each tier compresses more and keeps longer:</p>
+
+        <div class="pyramid">
+            <div class="pyramid-tier tier-5">Tier 5: ANNUAL — 1 row/stock/year — <strong>Kept FOREVER</strong></div>
+            <div class="arrow-down">▲</div>
+            <div class="pyramid-tier tier-4">Tier 4: QUARTERLY — 1 row/stock/quarter — <strong>Kept FOREVER</strong></div>
+            <div class="arrow-down">▲</div>
+            <div class="pyramid-tier tier-3">Tier 3: WEEKLY — 1 row/stock/week — <strong>Kept 6 MONTHS</strong></div>
+            <div class="arrow-down">▲</div>
+            <div class="pyramid-tier tier-2">Tier 2: DAILY — 1 row/stock/day — <strong>Kept 90 DAYS</strong></div>
+            <div class="arrow-down">▲</div>
+            <div class="pyramid-tier tier-1">Tier 1: RAW SNAPSHOTS — Every 5 min, full detail — <strong>Kept 7 DAYS</strong></div>
+        </div>
+
+        <h3>What Each Tier Stores</h3>
+        <table>
+            <thead><tr><th>Tier</th><th>Table</th><th>Retention</th><th>Contents</th></tr></thead>
+            <tbody>
+                <tr>
+                    <td><span class="badge badge-orange">Tier 1</span></td>
+                    <td><code>raw_5min_snapshots</code></td>
+                    <td>7 days</td>
+                    <td>Every individual filing with full text content, title, link, description, category, score, all financial metrics, insider trading counts, FII holdings. Includes <strong>data_source</strong> (NSE or BSE) and <strong>source_file</strong> (e.g. <code>insider_trading.xml</code>, <code>announcements.xml</code>) so you always know the exchange and RSS feed file each record came from (34 columns per record)</td>
+                </tr>
+                <tr>
+                    <td><span class="badge badge-yellow">Tier 2</span></td>
+                    <td><code>archive_daily</code></td>
+                    <td>90 days</td>
+                    <td>Average revenue/profit/EPS, insider buy/sell counts, FII holdings + daily change, filing count, max score, top filing category</td>
+                </tr>
+                <tr>
+                    <td><span class="badge badge-green">Tier 3</span></td>
+                    <td><code>archive_weekly</code></td>
+                    <td>6 months</td>
+                    <td>Revenue &amp; profit trends (UP/DOWN/FLAT), insider momentum (BUY-HEAVY/SELL-HEAVY/BALANCED), FII trend (ACCUMULATING/EXITING/STABLE), weekly filing stats</td>
+                </tr>
+                <tr>
+                    <td><span class="badge badge-blue">Tier 4</span></td>
+                    <td><code>archive_quarterly</code></td>
+                    <td>Forever</td>
+                    <td>Revenue &amp; profit with QoQ and YoY growth %, insider sentiment summary, FII entry/exit indicator, quarterly filing activity. Indian FY: Q1=Apr-Jun, Q2=Jul-Sep, Q3=Oct-Dec, Q4=Jan-Mar</td>
+                </tr>
+                <tr>
+                    <td><span class="badge badge-purple">Tier 5</span></td>
+                    <td><code>archive_annual</code></td>
+                    <td>Forever</td>
+                    <td>Revenue &amp; profit with <strong>3-year CAGR</strong>, EPS, sector, industry, market cap. Permanent historical record</td>
+                </tr>
+            </tbody>
+        </table>
+    </div>
+
+    <!-- DATABASE -->
+    <div class="section">
+        <h2>Database — 12 Tables</h2>
+        <p>SQL Server: <code>TAMAJITLAPTOP\SQLEXPRESS</code> → Database: <code>StockAnalyzerDB</code></p>
+        <table>
+            <thead><tr><th>Table</th><th>Purpose</th><th>Current Rows</th></tr></thead>
+            <tbody>
+                <tr><td><code>company_master</code></td><td>All tracked companies (NSE/BSE)</td><td>606</td></tr>
+                <tr><td><code>file_manifest</code></td><td>File processing history and status</td><td>384</td></tr>
+                <tr><td><code>raw_5min_snapshots</code></td><td>Raw filing data (Tier 1)</td><td>1,099</td></tr>
+                <tr><td><code>raw_rss_entries</code></td><td>Raw RSS entries before processing</td><td>—</td></tr>
+                <tr><td><code>archive_daily</code></td><td>Daily aggregated rollups (Tier 2)</td><td>629</td></tr>
+                <tr><td><code>archive_weekly</code></td><td>Weekly aggregated rollups (Tier 3)</td><td>615</td></tr>
+                <tr><td><code>archive_quarterly</code></td><td>Quarterly aggregated rollups (Tier 4)</td><td>2</td></tr>
+                <tr><td><code>archive_annual</code></td><td>Annual aggregated rollups (Tier 5)</td><td>1</td></tr>
+                <tr><td><code>latest_snapshot</code></td><td>Dashboard cache — always current</td><td>—</td></tr>
+                <tr><td><code>signal_history</code></td><td>All buy/sell signals generated</td><td>—</td></tr>
+                <tr><td><code>alert_log</code></td><td>All alerts sent out</td><td>—</td></tr>
+                <tr><td><code>system_log</code></td><td>Application event log</td><td>—</td></tr>
+            </tbody>
+        </table>
+        <p style="color: var(--text-dim); font-size: 0.85rem;">* Row counts as of April 15, 2026 (initial data load)</p>
+    </div>
+
+    <!-- DASHBOARD API -->
+    <div class="section">
+        <h2>Dashboard &amp; API — 11 Endpoints</h2>
+        <p>The web dashboard runs at <strong>http://localhost:5000</strong></p>
+        <table>
+            <thead><tr><th>Endpoint</th><th>What You See</th></tr></thead>
+            <tbody>
+                <tr><td><code>/</code></td><td>Main dashboard with tables, scores, expandable filing details</td></tr>
+                <tr><td><code>/api/stats</code></td><td>System overview — total companies, snapshots, signals</td></tr>
+                <tr><td><code>/api/top-stocks</code></td><td>Top 30 stocks ranked by filing score</td></tr>
+                <tr><td><code>/api/entries</code></td><td>Latest 500 RSS filings across all stocks</td></tr>
+                <tr><td><code>/api/entries/&lt;symbol&gt;</code></td><td>All filings for a specific stock (e.g., <code>/api/entries/RELIANCE</code>)</td></tr>
+                <tr><td><code>/api/companies</code></td><td>List of all 606 tracked companies</td></tr>
+                <tr><td><code>/api/files</code></td><td>File processing history and status</td></tr>
+                <tr><td><code>/api/signals</code></td><td>Latest 100 buy/sell signals</td></tr>
+                <tr><td><code>/api/alerts</code></td><td>Alert notification history</td></tr>
+                <tr><td><code>/api/timeline/&lt;symbol&gt;</code></td><td><strong>Full correlated timeline</strong> — daily + weekly + quarterly + annual data for one stock</td></tr>
+                <tr><td><code>/api/archive-stats</code></td><td>How many rows in each archive table with date ranges</td></tr>
+                <tr><td><code>/api/health</code></td><td>System health: database up/down, timestamp</td></tr>
+            </tbody>
+        </table>
+    </div>
+
+    <!-- RSS FEEDS -->
+    <div class="section">
+        <h2>RSS Feed Sources — 25 Feeds</h2>
+        <div class="feed-columns">
+            <div>
+                <h3>BSE (Bombay Stock Exchange) — 8 feeds</h3>
+                <ol>
+                    <li>Sensex RSS</li>
+                    <li>Notices</li>
+                    <li>Announcements</li>
+                    <li>Corporate Actions</li>
+                    <li>Voting Results</li>
+                    <li>Annual Reports</li>
+                    <li>Insider Trading</li>
+                    <li>Financial Results</li>
+                </ol>
+            </div>
+            <div>
+                <h3>NSE (National Stock Exchange) — 17 feeds</h3>
+                <ol>
+                    <li>Online Announcements</li>
+                    <li>Annual Reports</li>
+                    <li>Board Meetings</li>
+                    <li>BRSR (Business Responsibility &amp; Sustainability)</li>
+                    <li>Corporate Actions</li>
+                    <li>Corporate Governance</li>
+                    <li>Daily Buyback</li>
+                    <li>Financial Results</li>
+                    <li>Insider Trading</li>
+                    <li>Investor Complaints</li>
+                    <li>Offer Documents</li>
+                    <li>Related Party Transactions</li>
+                    <li>SAST Regulation 29</li>
+                    <li>SAST Regulation 31</li>
+                    <li>SAST Reason for Encumbrance</li>
+                    <li>Secretarial Compliance</li>
+                    <li>Share Transfers</li>
+                    <li>Shareholding Pattern</li>
+                    <li>Statement of Deviation</li>
+                    <li>Unitholding Patterns</li>
+                    <li>Voting Results</li>
+                    <li>Circulars</li>
+                </ol>
+            </div>
+        </div>
+    </div>
+
+    <!-- FILING DOWNLOADER -->
+    <div class="section">
+        <h2>Filing Document Downloader</h2>
+        <p>When the system finds a link in an RSS entry, it downloads and reads the actual filing document:</p>
+        <table>
+            <thead><tr><th>Property</th><th>Value</th></tr></thead>
+            <tbody>
+                <tr><td>Supported file types</td><td>XML/XBRL, ZIP, PDF, HTML</td></tr>
+                <tr><td>Max download size</td><td>10 MB per filing</td></tr>
+                <tr><td>Max text stored</td><td>5,000 characters per filing</td></tr>
+                <tr><td>Download timeout</td><td>20 seconds per file</td></tr>
+                <tr><td>PDF pages read</td><td>First 5 pages only</td></tr>
+                <tr><td>ZIP handling</td><td>Extracts inner files (1 level deep), then parses each</td></tr>
+            </tbody>
+        </table>
+    </div>
+
+    <!-- XBRL STRUCTURED DATA PARSERS -->
+    <div class="section">
+        <h2>XBRL Structured Data — 12 Parsers</h2>
+        <p>When a filing link points to a <strong>structured XBRL document</strong> (not a PDF), the system parses it with a specialized parser based on the URL prefix. These extract <strong>real numbers</strong> that feed into buy/sell signal calculations.</p>
+
+        <table>
+            <thead>
+                <tr>
+                    <th>Parser</th>
+                    <th>URL Prefix</th>
+                    <th>What It Extracts</th>
+                    <th>DB Columns Populated</th>
+                </tr>
+            </thead>
+            <tbody>
+                <tr>
+                    <td><strong>Insider Trading</strong></td>
+                    <td><code>IT_</code></td>
+                    <td>Buy/sell quantities, transaction amounts, net sentiment (promoter buying vs selling)</td>
+                    <td><code>insider_buys</code>, <code>insider_sells</code>, <code>insider_sentiment</code></td>
+                </tr>
+                <tr>
+                    <td><strong>Shareholding Pattern</strong></td>
+                    <td><code>SHP_</code></td>
+                    <td>Promoter, FII, and DII ownership percentages</td>
+                    <td><code>promoter_holding</code>, <code>fii_holding</code>, <code>dii_holding</code></td>
+                </tr>
+                <tr>
+                    <td><strong>Related Party Transactions</strong></td>
+                    <td><code>RPT_</code></td>
+                    <td>Total transaction amounts with related parties</td>
+                    <td><code>related_party_transactions</code></td>
+                </tr>
+                <tr>
+                    <td><strong>BRSR (Sustainability)</strong></td>
+                    <td><code>BRSR_</code></td>
+                    <td>Business Responsibility &amp; Sustainability Report scores</td>
+                    <td><code>governance_score</code>, <code>brsr_score</code></td>
+                </tr>
+                <tr>
+                    <td><strong>Voting Results</strong></td>
+                    <td><code>RESULT_VOTING_</code></td>
+                    <td>AGM/EGM resolution outcomes (passed/rejected)</td>
+                    <td><code>governance_score</code></td>
+                </tr>
+                <tr>
+                    <td><strong>Investor Complaints</strong></td>
+                    <td><code>INVESTOR_</code></td>
+                    <td>Complaint counts and resolution rates</td>
+                    <td><code>governance_score</code></td>
+                </tr>
+                <tr>
+                    <td><strong>Board Meetings</strong></td>
+                    <td><code>PIBM_</code></td>
+                    <td>Agenda items — dividend declarations, fund raising, buyback proposals</td>
+                    <td><code>corporate_action</code>, <code>dividend_announced</code></td>
+                </tr>
+                <tr>
+                    <td><strong>Change in Management</strong></td>
+                    <td><code>CIM_</code></td>
+                    <td>Key management personnel changes (appointments, resignations)</td>
+                    <td><code>governance_score</code></td>
+                </tr>
+                <tr>
+                    <td><strong>Secretarial Compliance</strong></td>
+                    <td><code>SCR_</code></td>
+                    <td>SEBI compliance status, any violations or qualifications</td>
+                    <td><code>governance_score</code>, <code>regulatory_violations</code></td>
+                </tr>
+                <tr>
+                    <td><strong>Statement of Deviation</strong></td>
+                    <td><code>SOD_</code></td>
+                    <td>Deviations in use of funds raised via IPO/FPO/QIP</td>
+                    <td><code>governance_score</code>, <code>regulatory_violations</code></td>
+                </tr>
+                <tr>
+                    <td><strong>Award / Order Win</strong></td>
+                    <td><code>ANN_AWARD_BAGGING_</code></td>
+                    <td>Contract or order win announcements</td>
+                    <td><code>corporate_action</code></td>
+                </tr>
+                <tr>
+                    <td><strong>Capital Alteration</strong></td>
+                    <td><code>ALTERATION_OF_CAPITAL_</code></td>
+                    <td>Share capital changes — stock splits, bonus issues, rights issues</td>
+                    <td><code>corporate_action</code></td>
+                </tr>
+            </tbody>
+        </table>
+
+        <h3>Data Not Yet Available</h3>
+        <p>The following DB columns exist as <strong>placeholders</strong> but are not yet populated — financial results filings come as PDFs (not structured XBRL), making reliable extraction difficult:</p>
+        <table>
+            <thead><tr><th>Column</th><th>Intended Source</th><th>Status</th></tr></thead>
+            <tbody>
+                <tr><td><code>revenue_crores</code></td><td>Quarterly/Annual Financial Results</td><td><span class="badge badge-red">Not populated</span></td></tr>
+                <tr><td><code>profit_crores</code></td><td>Quarterly/Annual Financial Results</td><td><span class="badge badge-red">Not populated</span></td></tr>
+                <tr><td><code>eps</code></td><td>Quarterly/Annual Financial Results</td><td><span class="badge badge-red">Not populated</span></td></tr>
+                <tr><td><code>operating_margin</code></td><td>Quarterly/Annual Financial Results</td><td><span class="badge badge-red">Not populated</span></td></tr>
+                <tr><td><code>net_margin</code></td><td>Quarterly/Annual Financial Results</td><td><span class="badge badge-red">Not populated</span></td></tr>
+                <tr><td><code>debt_to_equity</code></td><td>Annual Reports / Balance Sheet</td><td><span class="badge badge-red">Not populated</span></td></tr>
+                <tr><td><code>roe</code></td><td>Annual Reports / Balance Sheet</td><td><span class="badge badge-red">Not populated</span></td></tr>
+            </tbody>
+        </table>
+        <p style="color: var(--text-dim); font-size: 0.85rem;">NSE has no Financial Results XBRL. BSE only provides PDFs (many are image-based scans). A structured data source for financials is needed before these columns can be filled.</p>
+    </div>
+
+    <!-- HOW TO START -->
+    <div class="section">
+        <h2>How to Start the System</h2>
+        <div class="diagram">D:\Share\StockAnalyzer\stock_analyzer_system\venv\Scripts\python  D:\Share\StockAnalyzer\stock_analyzer_system\main.py</div>
+        <p>This single command starts:</p>
+        <ul>
+            <li>The <strong>5-minute sync cycle</strong> (Job 1)</li>
+            <li>All <strong>6 background jobs</strong> (Jobs 2–7)</li>
+            <li>The <strong>Flask dashboard</strong> on port 5000</li>
+        </ul>
+        <p>Press <strong>Ctrl+C</strong> to stop everything gracefully.</p>
+    </div>
+
+    <!-- QUICK REFERENCE -->
+    <div class="section">
+        <h2>Quick Reference Card</h2>
+        <table>
+            <tbody>
+                <tr><td><strong>Database</strong></td><td>SQL Server: <code>TAMAJITLAPTOP\SQLEXPRESS</code> → <code>StockAnalyzerDB</code></td></tr>
+                <tr><td><strong>Dashboard</strong></td><td>http://localhost:5000</td></tr>
+                <tr><td><strong>Sync frequency</strong></td><td>Every 5 minutes</td></tr>
+                <tr><td><strong>Total feeds</strong></td><td>25 (8 BSE + 17 NSE)</td></tr>
+                <tr><td><strong>Companies tracked</strong></td><td>606</td></tr>
+                <tr><td><strong>Filing score range</strong></td><td>0–100 (with time decay)</td></tr>
+                <tr><td><strong>Signal thresholds</strong></td><td>Buy Strong &gt;85, Buy &gt;75, Hold &gt;50, Watch &gt;30</td></tr>
+                <tr><td><strong>Max filing download</strong></td><td>10 MB, 5,000 chars stored</td></tr>
+                <tr><td><strong>Scheduled jobs</strong></td><td>7 total</td></tr>
+                <tr><td><strong>Database tables</strong></td><td>12 total</td></tr>
+                <tr><td><strong>API endpoints</strong></td><td>11 total</td></tr>
+            </tbody>
+        </table>
+    </div>
+
+</div>
+
+<div class="footer">
+    Stock Analyzer System — Workflow Guide &nbsp;|&nbsp; Updated April 16, 2026
+</div>
+
+</body>
+</html>

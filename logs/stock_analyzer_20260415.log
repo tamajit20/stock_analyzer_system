@@ -1,0 +1,1320 @@
+2026-04-15 16:35:59,072 - stock_analyzer - INFO - Logging initialized: stock_analyzer
+2026-04-15 16:35:59,072 - stock_analyzer - INFO - Initializing Stock Analyzer System v1.0
+2026-04-15 16:35:59,072 - stock_analyzer - ERROR - Configuration validation failed
+2026-04-15 16:36:27,110 - stock_analyzer - INFO - Logging initialized: stock_analyzer
+2026-04-15 16:36:27,111 - stock_analyzer - INFO - Initializing Stock Analyzer System v1.0
+2026-04-15 16:37:12,304 - stock_analyzer - INFO - Logging initialized: stock_analyzer
+2026-04-15 16:37:12,304 - stock_analyzer - INFO - Initializing Stock Analyzer System v1.0
+2026-04-15 16:37:12,309 - stock_analyzer - ERROR - Fatal error: No module named 'database.schema'
+Traceback (most recent call last):
+  File "D:\Share\StockAnalyzer\stock_analyzer_system\main.py", line 352, in main
+    app = StockAnalyzerApp()
+          ^^^^^^^^^^^^^^^^^^
+  File "D:\Share\StockAnalyzer\stock_analyzer_system\main.py", line 71, in __init__
+    initializer.initialize()
+  File "D:\Share\StockAnalyzer\stock_analyzer_system\database\models.py", line 346, in initialize
+    from database.schema import SCHEMA_SQL
+ModuleNotFoundError: No module named 'database.schema'
+2026-04-15 16:37:48,817 - stock_analyzer - INFO - Logging initialized: stock_analyzer
+2026-04-15 16:37:48,818 - stock_analyzer - INFO - Initializing Stock Analyzer System v1.0
+2026-04-15 16:37:48,839 - stock_analyzer - INFO - Application initialized successfully
+2026-04-15 16:37:48,839 - stock_analyzer - INFO - Starting application...
+2026-04-15 16:37:48,839 - stock_analyzer - INFO - TEST MODE ENABLED - Running single cycle
+2026-04-15 16:37:48,840 - stock_analyzer - INFO - === Starting Sync Cycle #1 ===
+2026-04-15 16:37:48,840 - stock_analyzer - INFO - Step 1: Scanning and syncing files...
+2026-04-15 16:37:48,841 - stock_analyzer - INFO -   Found 1 files to process
+2026-04-15 16:37:48,841 - stock_analyzer - INFO - Step 2: Parsing files...
+2026-04-15 16:37:48,857 - stock_analyzer - INFO -   Parsed 0 records total
+2026-04-15 16:37:48,857 - stock_analyzer - INFO - Step 2.5: Archiving processed files...
+2026-04-15 16:37:48,859 - stock_analyzer - INFO -   Archived 1 files, 0 failures
+2026-04-15 16:37:48,860 - stock_analyzer - INFO - Step 3: De-duplicating records...
+2026-04-15 16:37:48,860 - stock_analyzer - INFO -   De-duplication: 0 -> 0 unique
+2026-04-15 16:37:48,860 - stock_analyzer - INFO - Step 4: Storing records...
+2026-04-15 16:37:48,860 - stock_analyzer - INFO -   Stored 0 records
+2026-04-15 16:37:48,860 - stock_analyzer - INFO - Step 5: Calculating signals...
+2026-04-15 16:37:48,860 - stock_analyzer - INFO -   Generated 0 signals
+2026-04-15 16:37:48,860 - stock_analyzer - INFO - Sync Cycle Timing Report
+========================================
+file_sync_start...............   0.00s
+file_sync_end.................   0.00s
+parsing_start.................   0.00s
+parsing_end...................   0.02s
+archive_start.................   0.02s
+archive_end...................   0.02s
+dedup_start...................   0.02s
+dedup_end.....................   0.02s
+storage_start.................   0.02s
+storage_end...................   0.02s
+signal_start..................   0.02s
+signal_end....................   0.02s
+cleanup.......................   0.02s
+----------------------------------------
+Total.........................   0.02s
+========================================
+2026-04-15 16:37:48,860 - stock_analyzer - INFO - === Sync Cycle #1 Complete ===
+
+2026-04-15 16:40:11,883 - stock_analyzer - INFO - Logging initialized: stock_analyzer
+2026-04-15 16:40:11,885 - stock_analyzer - INFO - Initializing Stock Analyzer System v1.0
+2026-04-15 16:40:11,892 - stock_analyzer - INFO - Application initialized successfully
+2026-04-15 16:40:11,892 - stock_analyzer - INFO - Starting application...
+2026-04-15 16:40:11,892 - stock_analyzer - INFO - Starting scheduler...
+2026-04-15 16:40:11,897 - stock_analyzer - ERROR - Failed to start application: 'BackgroundTaskScheduler' object has no attribute 'running'
+Traceback (most recent call last):
+  File "D:\Share\StockAnalyzer\stock_analyzer_system\main.py", line 308, in start
+    self.scheduler.print_status()
+  File "D:\Share\StockAnalyzer\stock_analyzer_system\scheduler\scheduler.py", line 236, in print_status
+    status = self.get_status()
+             ^^^^^^^^^^^^^^^^^
+  File "D:\Share\StockAnalyzer\stock_analyzer_system\scheduler\scheduler.py", line 222, in get_status
+    "background_scheduler": self.background_scheduler.running,
+                            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AttributeError: 'BackgroundTaskScheduler' object has no attribute 'running'
+2026-04-15 16:40:47,286 - stock_analyzer - INFO - Logging initialized: stock_analyzer
+2026-04-15 16:40:47,287 - stock_analyzer - INFO - Initializing Stock Analyzer System v1.0
+2026-04-15 16:40:47,302 - stock_analyzer - INFO - Application initialized successfully
+2026-04-15 16:40:47,302 - stock_analyzer - INFO - Starting application...
+2026-04-15 16:40:47,302 - stock_analyzer - INFO - Starting scheduler...
+2026-04-15 16:40:47,308 - stock_analyzer - INFO - Application started successfully. Press Ctrl+C to stop.
+2026-04-15 16:45:47,302 - stock_analyzer - INFO - === Starting Sync Cycle #1 ===
+2026-04-15 16:45:47,304 - stock_analyzer - INFO - Step 1: Scanning and syncing files...
+2026-04-15 16:45:47,307 - stock_analyzer - INFO -   Found 0 files to process
+2026-04-15 16:45:47,307 - stock_analyzer - INFO - Step 2: Parsing files...
+2026-04-15 16:45:47,307 - stock_analyzer - INFO -   Parsed 0 records total
+2026-04-15 16:45:47,308 - stock_analyzer - INFO - Step 2.5: Archiving processed files...
+2026-04-15 16:45:47,308 - stock_analyzer - INFO - Step 3: De-duplicating records...
+2026-04-15 16:45:47,308 - stock_analyzer - INFO -   De-duplication: 0 -> 0 unique
+2026-04-15 16:45:47,308 - stock_analyzer - INFO - Step 4: Storing records...
+2026-04-15 16:45:47,308 - stock_analyzer - INFO -   Stored 0 records
+2026-04-15 16:45:47,308 - stock_analyzer - INFO - Step 5: Calculating signals...
+2026-04-15 16:45:47,308 - stock_analyzer - INFO -   Generated 0 signals
+2026-04-15 16:45:47,309 - stock_analyzer - INFO - Sync Cycle Timing Report
+========================================
+file_sync_start...............   0.00s
+file_sync_end.................   0.00s
+parsing_start.................   0.00s
+parsing_end...................   0.00s
+archive_start.................   0.00s
+archive_end...................   0.01s
+dedup_start...................   0.01s
+dedup_end.....................   0.01s
+storage_start.................   0.01s
+storage_end...................   0.01s
+signal_start..................   0.01s
+signal_end....................   0.01s
+cleanup.......................   0.01s
+----------------------------------------
+Total.........................   0.01s
+========================================
+2026-04-15 16:45:47,309 - stock_analyzer - INFO - === Sync Cycle #1 Complete ===
+
+2026-04-15 16:46:49,156 - stock_analyzer - INFO - Shutdown signal received
+2026-04-15 16:46:49,156 - stock_analyzer - INFO - Stopping application...
+2026-04-15 16:46:49,158 - stock_analyzer - INFO - Application stopped successfully
+2026-04-15 16:55:37,430 - stock_analyzer - INFO - Logging initialized: stock_analyzer
+2026-04-15 16:55:37,431 - stock_analyzer - INFO - Initializing Stock Analyzer System v1.0
+2026-04-15 16:55:37,439 - stock_analyzer - INFO - Application initialized successfully
+2026-04-15 16:55:37,439 - stock_analyzer - INFO - Starting application...
+2026-04-15 16:55:37,439 - stock_analyzer - INFO - Starting scheduler...
+2026-04-15 16:55:37,442 - stock_analyzer - INFO - Application started successfully. Press Ctrl+C to stop.
+2026-04-15 16:56:55,234 - stock_analyzer - INFO - Shutdown signal received
+2026-04-15 16:56:55,234 - stock_analyzer - INFO - Stopping application...
+2026-04-15 16:56:55,649 - stock_analyzer - INFO - Logging initialized: stock_analyzer
+2026-04-15 16:56:55,649 - stock_analyzer - INFO - Initializing Stock Analyzer System v1.0
+2026-04-15 16:56:55,658 - stock_analyzer - INFO - Application initialized successfully
+2026-04-15 16:56:55,658 - stock_analyzer - INFO - Starting application...
+2026-04-15 16:56:55,658 - stock_analyzer - INFO - TEST MODE ENABLED - Running single cycle
+2026-04-15 16:56:55,658 - stock_analyzer - INFO - === Starting Sync Cycle #1 ===
+2026-04-15 16:56:55,658 - stock_analyzer - INFO - Step 1: Scanning and syncing files...
+2026-04-15 16:56:55,732 - stock_analyzer - INFO -   Found 163 files to process
+2026-04-15 16:56:55,732 - stock_analyzer - INFO - Step 2: Parsing files...
+2026-04-15 16:56:55,924 - stock_analyzer - INFO -   Parsed 3170 records total
+2026-04-15 16:56:55,924 - stock_analyzer - INFO - Step 2.5: Archiving processed files...
+2026-04-15 16:56:56,050 - stock_analyzer - INFO -   Archived 163 files, 0 failures
+2026-04-15 16:56:56,050 - stock_analyzer - INFO - Step 3: De-duplicating records...
+2026-04-15 16:56:56,074 - stock_analyzer - INFO -   De-duplication: 3170 -> 1275 unique
+2026-04-15 16:56:56,075 - stock_analyzer - INFO - Step 4: Storing records...
+2026-04-15 16:56:56,102 - stock_analyzer - INFO -   Stored 1275 records
+2026-04-15 16:56:56,102 - stock_analyzer - INFO - Step 5: Calculating signals...
+2026-04-15 16:56:56,104 - stock_analyzer - INFO -   Generated 0 signals
+2026-04-15 16:56:56,104 - stock_analyzer - INFO - Sync Cycle Timing Report
+========================================
+file_sync_start...............   0.00s
+file_sync_end.................   0.07s
+parsing_start.................   0.07s
+parsing_end...................   0.27s
+archive_start.................   0.27s
+archive_end...................   0.39s
+dedup_start...................   0.39s
+dedup_end.....................   0.42s
+storage_start.................   0.42s
+storage_end...................   0.44s
+signal_start..................   0.44s
+signal_end....................   0.45s
+cleanup.......................   0.45s
+----------------------------------------
+Total.........................   0.45s
+========================================
+2026-04-15 16:56:56,104 - stock_analyzer - INFO - === Sync Cycle #1 Complete ===
+
+2026-04-15 17:07:10,858 - stock_analyzer - INFO - Logging initialized: stock_analyzer
+2026-04-15 17:07:10,858 - stock_analyzer - INFO - Initializing Stock Analyzer System v1.0
+2026-04-15 17:07:10,868 - stock_analyzer - INFO - Application initialized successfully
+2026-04-15 17:07:10,868 - stock_analyzer - INFO - Starting application...
+2026-04-15 17:07:10,868 - stock_analyzer - INFO - TEST MODE ENABLED - Running single cycle
+2026-04-15 17:07:10,868 - stock_analyzer - INFO - === Starting Sync Cycle #1 ===
+2026-04-15 17:07:10,868 - stock_analyzer - INFO - Step 1: Scanning and syncing files...
+2026-04-15 17:07:10,897 - stock_analyzer - INFO -   Found 163 files to process
+2026-04-15 17:07:10,897 - stock_analyzer - INFO - Step 2: Parsing files...
+2026-04-15 17:07:11,110 - stock_analyzer - INFO -   Parsed 3170 records total
+2026-04-15 17:07:11,110 - stock_analyzer - INFO - Step 2.5: Archiving processed files...
+2026-04-15 17:07:11,913 - stock_analyzer - INFO -   Archived 163 files, 0 failures
+2026-04-15 17:07:11,913 - stock_analyzer - INFO - Step 3: De-duplicating records...
+2026-04-15 17:07:11,934 - stock_analyzer - INFO -   De-duplication: 3170 -> 1789 unique
+2026-04-15 17:07:11,936 - stock_analyzer - INFO - Step 4: Storing records...
+2026-04-15 17:07:11,971 - stock_analyzer - INFO -   Stored 1789 records
+2026-04-15 17:07:11,971 - stock_analyzer - INFO - Step 5: Calculating signals...
+2026-04-15 17:07:11,973 - stock_analyzer - INFO -   Generated 0 signals
+2026-04-15 17:07:11,973 - stock_analyzer - INFO - Sync Cycle Timing Report
+========================================
+file_sync_start...............   0.00s
+file_sync_end.................   0.03s
+parsing_start.................   0.03s
+parsing_end...................   0.24s
+archive_start.................   0.24s
+archive_end...................   1.05s
+dedup_start...................   1.05s
+dedup_end.....................   1.07s
+storage_start.................   1.07s
+storage_end...................   1.10s
+signal_start..................   1.10s
+signal_end....................   1.11s
+cleanup.......................   1.11s
+----------------------------------------
+Total.........................   1.11s
+========================================
+2026-04-15 17:07:11,973 - stock_analyzer - INFO - === Sync Cycle #1 Complete ===
+
+2026-04-15 17:37:07,141 - stock_analyzer - INFO - Logging initialized: stock_analyzer
+2026-04-15 17:37:07,141 - stock_analyzer - INFO - Initializing Stock Analyzer System v1.0
+2026-04-15 17:37:07,150 - stock_analyzer - INFO - Application initialized successfully
+2026-04-15 17:37:07,150 - stock_analyzer - INFO - Starting application...
+2026-04-15 17:37:07,150 - stock_analyzer - INFO - TEST MODE ENABLED - Running single cycle
+2026-04-15 17:37:07,150 - stock_analyzer - INFO - === Starting Sync Cycle #1 ===
+2026-04-15 17:37:07,150 - stock_analyzer - INFO - Step 1: Scanning and syncing files...
+2026-04-15 17:37:07,178 - stock_analyzer - INFO -   Found 163 files to process
+2026-04-15 17:37:07,178 - stock_analyzer - INFO - Step 2: Parsing files...
+2026-04-15 17:37:09,325 - stock_analyzer - INFO -   Parsed 3170 records total
+2026-04-15 17:37:09,325 - stock_analyzer - INFO - Step 2.5: Archiving processed files...
+2026-04-15 17:37:10,317 - stock_analyzer - INFO -   Archived 163 files, 0 failures
+2026-04-15 17:37:10,317 - stock_analyzer - INFO - Step 3: De-duplicating records...
+2026-04-15 17:37:10,340 - stock_analyzer - INFO -   De-duplication: 3170 -> 2276 unique
+2026-04-15 17:37:10,341 - stock_analyzer - INFO - Step 4: Storing records...
+2026-04-15 17:37:10,504 - stock_analyzer - INFO -   Stored 1056 records, skipped 1220 (no symbol)
+2026-04-15 17:37:10,505 - stock_analyzer - INFO - Step 5: Calculating signals...
+2026-04-15 17:37:10,506 - stock_analyzer - INFO -   Generated 0 signals
+2026-04-15 17:37:10,507 - stock_analyzer - INFO - Sync Cycle Timing Report
+========================================
+file_sync_start...............   0.00s
+file_sync_end.................   0.03s
+parsing_start.................   0.03s
+parsing_end...................   2.18s
+archive_start.................   2.18s
+archive_end...................   3.17s
+dedup_start...................   3.17s
+dedup_end.....................   3.19s
+storage_start.................   3.19s
+storage_end...................   3.35s
+signal_start..................   3.35s
+signal_end....................   3.36s
+cleanup.......................   3.36s
+----------------------------------------
+Total.........................   3.36s
+========================================
+2026-04-15 17:37:10,507 - stock_analyzer - INFO - === Sync Cycle #1 Complete ===
+
+2026-04-15 17:47:14,737 - stock_analyzer - INFO - Logging initialized: stock_analyzer
+2026-04-15 17:47:14,738 - stock_analyzer - INFO - Initializing Stock Analyzer System v1.0
+2026-04-15 17:47:14,760 - stock_analyzer - INFO - Application initialized successfully
+2026-04-15 17:47:14,760 - stock_analyzer - INFO - Starting application...
+2026-04-15 17:47:14,760 - stock_analyzer - INFO - TEST MODE ENABLED - Running single cycle
+2026-04-15 17:47:14,760 - stock_analyzer - INFO - === Starting Sync Cycle #1 ===
+2026-04-15 17:47:14,760 - stock_analyzer - INFO - Step 1: Scanning and syncing files...
+2026-04-15 17:47:14,789 - stock_analyzer - INFO -   Found 163 files to process
+2026-04-15 17:47:14,790 - stock_analyzer - INFO - Step 2: Parsing files...
+2026-04-15 17:47:17,116 - stock_analyzer - INFO -   Parsed 3170 records total
+2026-04-15 17:47:17,116 - stock_analyzer - INFO - Step 2.5: Archiving processed files...
+2026-04-15 17:47:18,048 - stock_analyzer - INFO -   Archived 163 files, 0 failures
+2026-04-15 17:47:18,048 - stock_analyzer - INFO - Step 3: De-duplicating records...
+2026-04-15 17:47:18,073 - stock_analyzer - INFO -   De-duplication: 3170 -> 2278 unique
+2026-04-15 17:47:18,075 - stock_analyzer - INFO - Step 4: Storing records...
+2026-04-15 17:47:18,275 - stock_analyzer - INFO -   Stored 1055 records, skipped 1223 (no symbol)
+2026-04-15 17:47:18,276 - stock_analyzer - INFO - Step 5: Calculating signals...
+2026-04-15 17:47:18,277 - stock_analyzer - INFO -   Generated 0 signals
+2026-04-15 17:47:18,277 - stock_analyzer - INFO - Sync Cycle Timing Report
+========================================
+file_sync_start...............   0.00s
+file_sync_end.................   0.03s
+parsing_start.................   0.03s
+parsing_end...................   2.36s
+archive_start.................   2.36s
+archive_end...................   3.29s
+dedup_start...................   3.29s
+dedup_end.....................   3.31s
+storage_start.................   3.31s
+storage_end...................   3.52s
+signal_start..................   3.52s
+signal_end....................   3.52s
+cleanup.......................   3.52s
+----------------------------------------
+Total.........................   3.52s
+========================================
+2026-04-15 17:47:18,277 - stock_analyzer - INFO - === Sync Cycle #1 Complete ===
+
+2026-04-15 22:00:50,666 - stock_analyzer - INFO - Logging initialized: stock_analyzer
+2026-04-15 22:00:50,666 - stock_analyzer - INFO - Initializing Stock Analyzer System v1.0
+2026-04-15 22:00:50,677 - stock_analyzer - INFO - Application initialized successfully
+2026-04-15 22:00:50,677 - stock_analyzer - INFO - Starting application...
+2026-04-15 22:00:50,677 - stock_analyzer - INFO - Starting scheduler...
+2026-04-15 22:00:50,692 - stock_analyzer - INFO - Application started successfully. Press Ctrl+C to stop.
+2026-04-15 22:01:39,549 - stock_analyzer - INFO - Logging initialized: stock_analyzer
+2026-04-15 22:01:39,549 - stock_analyzer - INFO - Initializing Stock Analyzer System v1.0
+2026-04-15 22:01:39,556 - stock_analyzer - INFO - Application initialized successfully
+2026-04-15 22:01:39,556 - stock_analyzer - INFO - Starting application...
+2026-04-15 22:01:39,556 - stock_analyzer - INFO - Starting scheduler...
+2026-04-15 22:01:39,561 - stock_analyzer - INFO - Application started successfully. Press Ctrl+C to stop.
+2026-04-15 22:02:46,552 - stock_analyzer - INFO - Shutdown signal received
+2026-04-15 22:02:46,552 - stock_analyzer - INFO - Stopping application...
+2026-04-15 22:02:46,554 - stock_analyzer - INFO - Application stopped successfully
+2026-04-15 22:03:10,635 - stock_analyzer - INFO - Logging initialized: stock_analyzer
+2026-04-15 22:03:10,635 - stock_analyzer - INFO - Initializing Stock Analyzer System v1.0
+2026-04-15 22:03:10,642 - stock_analyzer - INFO - Application initialized successfully
+2026-04-15 22:03:10,642 - stock_analyzer - INFO - Starting application...
+2026-04-15 22:03:10,642 - stock_analyzer - INFO - Starting scheduler...
+2026-04-15 22:03:10,642 - stock_analyzer - INFO - === Starting Sync Cycle #1 ===
+2026-04-15 22:03:10,642 - stock_analyzer - INFO - Step 1: Scanning and syncing files...
+2026-04-15 22:03:10,675 - stock_analyzer - INFO -   Found 0 files to process
+2026-04-15 22:03:10,675 - stock_analyzer - INFO - Step 2: Parsing files...
+2026-04-15 22:03:10,676 - stock_analyzer - INFO -   Parsed 0 records total
+2026-04-15 22:03:10,676 - stock_analyzer - INFO - Step 2.5: Archiving processed files...
+2026-04-15 22:03:10,676 - stock_analyzer - INFO - Step 3: De-duplicating records...
+2026-04-15 22:03:10,676 - stock_analyzer - INFO -   De-duplication: 0 -> 0 unique
+2026-04-15 22:03:10,676 - stock_analyzer - INFO - Step 4: Storing records...
+2026-04-15 22:03:10,676 - stock_analyzer - INFO -   Stored 0 records, skipped 0 (no symbol)
+2026-04-15 22:03:10,676 - stock_analyzer - INFO - Step 5: Calculating signals...
+2026-04-15 22:03:10,679 - stock_analyzer - INFO -   Generated 0 signals
+2026-04-15 22:03:10,679 - stock_analyzer - INFO - Sync Cycle Timing Report
+========================================
+file_sync_start...............   0.00s
+file_sync_end.................   0.03s
+parsing_start.................   0.03s
+parsing_end...................   0.03s
+archive_start.................   0.03s
+archive_end...................   0.03s
+dedup_start...................   0.03s
+dedup_end.....................   0.03s
+storage_start.................   0.03s
+storage_end...................   0.03s
+signal_start..................   0.03s
+signal_end....................   0.04s
+cleanup.......................   0.04s
+----------------------------------------
+Total.........................   0.04s
+========================================
+2026-04-15 22:03:10,680 - stock_analyzer - INFO - === Sync Cycle #1 Complete ===
+
+2026-04-15 22:03:10,685 - stock_analyzer - INFO - Application started successfully. Press Ctrl+C to stop.
+2026-04-15 22:05:50,681 - stock_analyzer - INFO - === Starting Sync Cycle #1 ===
+2026-04-15 22:05:50,681 - stock_analyzer - INFO - Step 1: Scanning and syncing files...
+2026-04-15 22:05:50,710 - stock_analyzer - INFO -   Found 0 files to process
+2026-04-15 22:05:50,710 - stock_analyzer - INFO - Step 2: Parsing files...
+2026-04-15 22:05:50,710 - stock_analyzer - INFO -   Parsed 0 records total
+2026-04-15 22:05:50,710 - stock_analyzer - INFO - Step 2.5: Archiving processed files...
+2026-04-15 22:05:50,711 - stock_analyzer - INFO - Step 3: De-duplicating records...
+2026-04-15 22:05:50,711 - stock_analyzer - INFO -   De-duplication: 0 -> 0 unique
+2026-04-15 22:05:50,711 - stock_analyzer - INFO - Step 4: Storing records...
+2026-04-15 22:05:50,711 - stock_analyzer - INFO -   Stored 0 records, skipped 0 (no symbol)
+2026-04-15 22:05:50,711 - stock_analyzer - INFO - Step 5: Calculating signals...
+2026-04-15 22:05:50,713 - stock_analyzer - INFO -   Generated 0 signals
+2026-04-15 22:05:50,713 - stock_analyzer - INFO - Sync Cycle Timing Report
+========================================
+file_sync_start...............   0.00s
+file_sync_end.................   0.03s
+parsing_start.................   0.03s
+parsing_end...................   0.03s
+archive_start.................   0.03s
+archive_end...................   0.03s
+dedup_start...................   0.03s
+dedup_end.....................   0.03s
+storage_start.................   0.03s
+storage_end...................   0.03s
+signal_start..................   0.03s
+signal_end....................   0.03s
+cleanup.......................   0.03s
+----------------------------------------
+Total.........................   0.03s
+========================================
+2026-04-15 22:05:50,713 - stock_analyzer - INFO - === Sync Cycle #1 Complete ===
+
+2026-04-15 22:08:10,694 - stock_analyzer - INFO - === Starting Sync Cycle #2 ===
+2026-04-15 22:08:10,695 - stock_analyzer - INFO - Step 1: Scanning and syncing files...
+2026-04-15 22:08:10,729 - stock_analyzer - INFO -   Found 0 files to process
+2026-04-15 22:08:10,729 - stock_analyzer - INFO - Step 2: Parsing files...
+2026-04-15 22:08:10,729 - stock_analyzer - INFO -   Parsed 0 records total
+2026-04-15 22:08:10,729 - stock_analyzer - INFO - Step 2.5: Archiving processed files...
+2026-04-15 22:08:10,729 - stock_analyzer - INFO - Step 3: De-duplicating records...
+2026-04-15 22:08:10,729 - stock_analyzer - INFO -   De-duplication: 0 -> 0 unique
+2026-04-15 22:08:10,729 - stock_analyzer - INFO - Step 4: Storing records...
+2026-04-15 22:08:10,730 - stock_analyzer - INFO -   Stored 0 records, skipped 0 (no symbol)
+2026-04-15 22:08:10,730 - stock_analyzer - INFO - Step 5: Calculating signals...
+2026-04-15 22:08:10,731 - stock_analyzer - INFO -   Generated 0 signals
+2026-04-15 22:08:10,733 - stock_analyzer - INFO - Sync Cycle Timing Report
+========================================
+file_sync_start...............   0.00s
+file_sync_end.................   0.04s
+parsing_start.................   0.04s
+parsing_end...................   0.04s
+archive_start.................   0.04s
+archive_end...................   0.04s
+dedup_start...................   0.04s
+dedup_end.....................   0.04s
+storage_start.................   0.04s
+storage_end...................   0.04s
+signal_start..................   0.04s
+signal_end....................   0.04s
+cleanup.......................   0.04s
+----------------------------------------
+Total.........................   0.04s
+========================================
+2026-04-15 22:08:10,733 - stock_analyzer - INFO - === Sync Cycle #2 Complete ===
+
+2026-04-15 22:08:57,615 - stock_analyzer - INFO - Logging initialized: stock_analyzer
+2026-04-15 22:09:35,649 - stock_analyzer - INFO - Logging initialized: stock_analyzer
+2026-04-15 22:09:35,649 - stock_analyzer - INFO - Initializing Stock Analyzer System v1.0
+2026-04-15 22:09:35,655 - stock_analyzer - INFO - Application initialized successfully
+2026-04-15 22:09:35,657 - stock_analyzer - INFO - Starting application...
+2026-04-15 22:09:35,657 - stock_analyzer - INFO - Starting scheduler...
+2026-04-15 22:09:35,657 - stock_analyzer - INFO - === Starting Sync Cycle #1 ===
+2026-04-15 22:09:35,657 - stock_analyzer - INFO - Step 0: Downloading RSS feeds from URLs...
+2026-04-15 22:10:09,884 - stock_analyzer - WARNING - Failed to download Financial Results: The read operation timed out
+2026-04-15 22:10:12,360 - stock_analyzer - INFO -   Downloaded 29 RSS feeds
+2026-04-15 22:10:12,360 - stock_analyzer - INFO - Step 1: Scanning and syncing files...
+2026-04-15 22:10:12,963 - stock_analyzer - INFO -   Found 29 files to process
+2026-04-15 22:10:12,963 - stock_analyzer - INFO - Step 2: Parsing files...
+2026-04-15 22:10:30,838 - stock_analyzer - INFO -   Parsed 16312 records total
+2026-04-15 22:10:30,839 - stock_analyzer - INFO - Step 2.5: Archiving processed files...
+2026-04-15 22:10:31,088 - stock_analyzer - INFO -   Archived 29 files, 0 failures
+2026-04-15 22:10:31,088 - stock_analyzer - INFO - Step 3: De-duplicating records...
+2026-04-15 22:10:31,221 - stock_analyzer - INFO -   De-duplication: 16312 -> 16150 unique
+2026-04-15 22:10:31,221 - stock_analyzer - INFO - Step 4: Storing records...
+2026-04-15 22:10:50,678 - stock_analyzer - INFO - === Starting Sync Cycle #2 ===
+2026-04-15 22:10:50,679 - stock_analyzer - INFO - Step 1: Scanning and syncing files...
+2026-04-15 22:10:50,731 - stock_analyzer - INFO -   Found 0 files to process
+2026-04-15 22:10:50,731 - stock_analyzer - INFO - Step 2: Parsing files...
+2026-04-15 22:10:50,731 - stock_analyzer - INFO -   Parsed 0 records total
+2026-04-15 22:10:50,732 - stock_analyzer - INFO - Step 2.5: Archiving processed files...
+2026-04-15 22:10:50,732 - stock_analyzer - INFO - Step 3: De-duplicating records...
+2026-04-15 22:10:50,732 - stock_analyzer - INFO -   De-duplication: 0 -> 0 unique
+2026-04-15 22:10:50,732 - stock_analyzer - INFO - Step 4: Storing records...
+2026-04-15 22:10:50,732 - stock_analyzer - INFO -   Stored 0 records, skipped 0 (no symbol)
+2026-04-15 22:10:50,732 - stock_analyzer - INFO - Step 5: Calculating signals...
+2026-04-15 22:10:50,734 - stock_analyzer - INFO -   Generated 0 signals
+2026-04-15 22:10:50,734 - stock_analyzer - INFO - Sync Cycle Timing Report
+========================================
+file_sync_start...............   0.00s
+file_sync_end.................   0.05s
+parsing_start.................   0.05s
+parsing_end...................   0.05s
+archive_start.................   0.05s
+archive_end...................   0.05s
+dedup_start...................   0.05s
+dedup_end.....................   0.05s
+storage_start.................   0.05s
+storage_end...................   0.05s
+signal_start..................   0.05s
+signal_end....................   0.06s
+cleanup.......................   0.06s
+----------------------------------------
+Total.........................   0.06s
+========================================
+2026-04-15 22:10:50,734 - stock_analyzer - INFO - === Sync Cycle #2 Complete ===
+
+2026-04-15 22:13:10,692 - stock_analyzer - INFO - === Starting Sync Cycle #3 ===
+2026-04-15 22:13:10,692 - stock_analyzer - INFO - Step 1: Scanning and syncing files...
+2026-04-15 22:13:10,733 - stock_analyzer - INFO -   Found 0 files to process
+2026-04-15 22:13:10,733 - stock_analyzer - INFO - Step 2: Parsing files...
+2026-04-15 22:13:10,733 - stock_analyzer - INFO -   Parsed 0 records total
+2026-04-15 22:13:10,733 - stock_analyzer - INFO - Step 2.5: Archiving processed files...
+2026-04-15 22:13:10,733 - stock_analyzer - INFO - Step 3: De-duplicating records...
+2026-04-15 22:13:10,733 - stock_analyzer - INFO -   De-duplication: 0 -> 0 unique
+2026-04-15 22:13:10,734 - stock_analyzer - INFO - Step 4: Storing records...
+2026-04-15 22:13:10,734 - stock_analyzer - INFO -   Stored 0 records, skipped 0 (no symbol)
+2026-04-15 22:13:10,734 - stock_analyzer - INFO - Step 5: Calculating signals...
+2026-04-15 22:13:10,735 - stock_analyzer - INFO -   Generated 0 signals
+2026-04-15 22:13:10,735 - stock_analyzer - INFO - Sync Cycle Timing Report
+========================================
+file_sync_start...............   0.00s
+file_sync_end.................   0.04s
+parsing_start.................   0.04s
+parsing_end...................   0.04s
+archive_start.................   0.04s
+archive_end...................   0.04s
+dedup_start...................   0.04s
+dedup_end.....................   0.04s
+storage_start.................   0.04s
+storage_end...................   0.04s
+signal_start..................   0.04s
+signal_end....................   0.04s
+cleanup.......................   0.04s
+----------------------------------------
+Total.........................   0.04s
+========================================
+2026-04-15 22:13:10,735 - stock_analyzer - INFO - === Sync Cycle #3 Complete ===
+
+2026-04-15 22:15:50,692 - stock_analyzer - INFO - === Starting Sync Cycle #3 ===
+2026-04-15 22:15:50,693 - stock_analyzer - INFO - Step 1: Scanning and syncing files...
+2026-04-15 22:15:50,733 - stock_analyzer - INFO -   Found 0 files to process
+2026-04-15 22:15:50,734 - stock_analyzer - INFO - Step 2: Parsing files...
+2026-04-15 22:15:50,734 - stock_analyzer - INFO -   Parsed 0 records total
+2026-04-15 22:15:50,734 - stock_analyzer - INFO - Step 2.5: Archiving processed files...
+2026-04-15 22:15:50,734 - stock_analyzer - INFO - Step 3: De-duplicating records...
+2026-04-15 22:15:50,734 - stock_analyzer - INFO -   De-duplication: 0 -> 0 unique
+2026-04-15 22:15:50,734 - stock_analyzer - INFO - Step 4: Storing records...
+2026-04-15 22:15:50,734 - stock_analyzer - INFO -   Stored 0 records, skipped 0 (no symbol)
+2026-04-15 22:15:50,734 - stock_analyzer - INFO - Step 5: Calculating signals...
+2026-04-15 22:15:50,736 - stock_analyzer - INFO -   Generated 0 signals
+2026-04-15 22:15:50,736 - stock_analyzer - INFO - Sync Cycle Timing Report
+========================================
+file_sync_start...............   0.00s
+file_sync_end.................   0.04s
+parsing_start.................   0.04s
+parsing_end...................   0.04s
+archive_start.................   0.04s
+archive_end...................   0.04s
+dedup_start...................   0.04s
+dedup_end.....................   0.04s
+storage_start.................   0.04s
+storage_end...................   0.04s
+signal_start..................   0.04s
+signal_end....................   0.04s
+cleanup.......................   0.04s
+----------------------------------------
+Total.........................   0.04s
+========================================
+2026-04-15 22:15:50,736 - stock_analyzer - INFO - === Sync Cycle #3 Complete ===
+
+2026-04-15 22:18:10,687 - stock_analyzer - INFO - === Starting Sync Cycle #4 ===
+2026-04-15 22:18:10,687 - stock_analyzer - INFO - Step 1: Scanning and syncing files...
+2026-04-15 22:18:10,745 - stock_analyzer - INFO -   Found 0 files to process
+2026-04-15 22:18:10,745 - stock_analyzer - INFO - Step 2: Parsing files...
+2026-04-15 22:18:10,747 - stock_analyzer - INFO -   Parsed 0 records total
+2026-04-15 22:18:10,747 - stock_analyzer - INFO - Step 2.5: Archiving processed files...
+2026-04-15 22:18:10,747 - stock_analyzer - INFO - Step 3: De-duplicating records...
+2026-04-15 22:18:10,747 - stock_analyzer - INFO -   De-duplication: 0 -> 0 unique
+2026-04-15 22:18:10,747 - stock_analyzer - INFO - Step 4: Storing records...
+2026-04-15 22:18:10,747 - stock_analyzer - INFO -   Stored 0 records, skipped 0 (no symbol)
+2026-04-15 22:18:10,747 - stock_analyzer - INFO - Step 5: Calculating signals...
+2026-04-15 22:18:10,750 - stock_analyzer - INFO -   Generated 0 signals
+2026-04-15 22:18:10,750 - stock_analyzer - INFO - Sync Cycle Timing Report
+========================================
+file_sync_start...............   0.00s
+file_sync_end.................   0.06s
+parsing_start.................   0.06s
+parsing_end...................   0.06s
+archive_start.................   0.06s
+archive_end...................   0.06s
+dedup_start...................   0.06s
+dedup_end.....................   0.06s
+storage_start.................   0.06s
+storage_end...................   0.06s
+signal_start..................   0.06s
+signal_end....................   0.06s
+cleanup.......................   0.06s
+----------------------------------------
+Total.........................   0.06s
+========================================
+2026-04-15 22:18:10,751 - stock_analyzer - INFO - === Sync Cycle #4 Complete ===
+
+2026-04-15 22:20:50,688 - stock_analyzer - INFO - === Starting Sync Cycle #4 ===
+2026-04-15 22:20:50,688 - stock_analyzer - INFO - Step 1: Scanning and syncing files...
+2026-04-15 22:20:50,728 - stock_analyzer - INFO -   Found 0 files to process
+2026-04-15 22:20:50,729 - stock_analyzer - INFO - Step 2: Parsing files...
+2026-04-15 22:20:50,729 - stock_analyzer - INFO -   Parsed 0 records total
+2026-04-15 22:20:50,729 - stock_analyzer - INFO - Step 2.5: Archiving processed files...
+2026-04-15 22:20:50,729 - stock_analyzer - INFO - Step 3: De-duplicating records...
+2026-04-15 22:20:50,729 - stock_analyzer - INFO -   De-duplication: 0 -> 0 unique
+2026-04-15 22:20:50,729 - stock_analyzer - INFO - Step 4: Storing records...
+2026-04-15 22:20:50,729 - stock_analyzer - INFO -   Stored 0 records, skipped 0 (no symbol)
+2026-04-15 22:20:50,730 - stock_analyzer - INFO - Step 5: Calculating signals...
+2026-04-15 22:20:50,733 - stock_analyzer - INFO -   Generated 0 signals
+2026-04-15 22:20:50,733 - stock_analyzer - INFO - Sync Cycle Timing Report
+========================================
+file_sync_start...............   0.00s
+file_sync_end.................   0.04s
+parsing_start.................   0.04s
+parsing_end...................   0.04s
+archive_start.................   0.04s
+archive_end...................   0.04s
+dedup_start...................   0.04s
+dedup_end.....................   0.04s
+storage_start.................   0.04s
+storage_end...................   0.04s
+signal_start..................   0.04s
+signal_end....................   0.04s
+cleanup.......................   0.04s
+----------------------------------------
+Total.........................   0.04s
+========================================
+2026-04-15 22:20:50,733 - stock_analyzer - INFO - === Sync Cycle #4 Complete ===
+
+2026-04-15 22:23:10,688 - stock_analyzer - INFO - === Starting Sync Cycle #5 ===
+2026-04-15 22:23:10,688 - stock_analyzer - INFO - Step 1: Scanning and syncing files...
+2026-04-15 22:23:10,731 - stock_analyzer - INFO -   Found 0 files to process
+2026-04-15 22:23:10,731 - stock_analyzer - INFO - Step 2: Parsing files...
+2026-04-15 22:23:10,731 - stock_analyzer - INFO -   Parsed 0 records total
+2026-04-15 22:23:10,731 - stock_analyzer - INFO - Step 2.5: Archiving processed files...
+2026-04-15 22:23:10,731 - stock_analyzer - INFO - Step 3: De-duplicating records...
+2026-04-15 22:23:10,731 - stock_analyzer - INFO -   De-duplication: 0 -> 0 unique
+2026-04-15 22:23:10,731 - stock_analyzer - INFO - Step 4: Storing records...
+2026-04-15 22:23:10,732 - stock_analyzer - INFO -   Stored 0 records, skipped 0 (no symbol)
+2026-04-15 22:23:10,732 - stock_analyzer - INFO - Step 5: Calculating signals...
+2026-04-15 22:23:10,734 - stock_analyzer - INFO -   Generated 0 signals
+2026-04-15 22:23:10,734 - stock_analyzer - INFO - Sync Cycle Timing Report
+========================================
+file_sync_start...............   0.00s
+file_sync_end.................   0.04s
+parsing_start.................   0.04s
+parsing_end...................   0.04s
+archive_start.................   0.04s
+archive_end...................   0.04s
+dedup_start...................   0.04s
+dedup_end.....................   0.04s
+storage_start.................   0.04s
+storage_end...................   0.04s
+signal_start..................   0.04s
+signal_end....................   0.05s
+cleanup.......................   0.05s
+----------------------------------------
+Total.........................   0.05s
+========================================
+2026-04-15 22:23:10,734 - stock_analyzer - INFO - === Sync Cycle #5 Complete ===
+
+2026-04-15 22:25:50,692 - stock_analyzer - INFO - === Starting Sync Cycle #5 ===
+2026-04-15 22:25:50,692 - stock_analyzer - INFO - Step 1: Scanning and syncing files...
+2026-04-15 22:25:50,733 - stock_analyzer - INFO -   Found 0 files to process
+2026-04-15 22:25:50,733 - stock_analyzer - INFO - Step 2: Parsing files...
+2026-04-15 22:25:50,733 - stock_analyzer - INFO -   Parsed 0 records total
+2026-04-15 22:25:50,733 - stock_analyzer - INFO - Step 2.5: Archiving processed files...
+2026-04-15 22:25:50,733 - stock_analyzer - INFO - Step 3: De-duplicating records...
+2026-04-15 22:25:50,734 - stock_analyzer - INFO -   De-duplication: 0 -> 0 unique
+2026-04-15 22:25:50,734 - stock_analyzer - INFO - Step 4: Storing records...
+2026-04-15 22:25:50,734 - stock_analyzer - INFO -   Stored 0 records, skipped 0 (no symbol)
+2026-04-15 22:25:50,734 - stock_analyzer - INFO - Step 5: Calculating signals...
+2026-04-15 22:25:50,736 - stock_analyzer - INFO -   Generated 0 signals
+2026-04-15 22:25:50,736 - stock_analyzer - INFO - Sync Cycle Timing Report
+========================================
+file_sync_start...............   0.00s
+file_sync_end.................   0.04s
+parsing_start.................   0.04s
+parsing_end...................   0.04s
+archive_start.................   0.04s
+archive_end...................   0.04s
+dedup_start...................   0.04s
+dedup_end.....................   0.04s
+storage_start.................   0.04s
+storage_end...................   0.04s
+signal_start..................   0.04s
+signal_end....................   0.04s
+cleanup.......................   0.04s
+----------------------------------------
+Total.........................   0.04s
+========================================
+2026-04-15 22:25:50,737 - stock_analyzer - INFO - === Sync Cycle #5 Complete ===
+
+2026-04-15 22:28:10,682 - stock_analyzer - INFO - === Starting Sync Cycle #6 ===
+2026-04-15 22:28:10,682 - stock_analyzer - INFO - Step 1: Scanning and syncing files...
+2026-04-15 22:28:10,724 - stock_analyzer - INFO -   Found 0 files to process
+2026-04-15 22:28:10,724 - stock_analyzer - INFO - Step 2: Parsing files...
+2026-04-15 22:28:10,724 - stock_analyzer - INFO -   Parsed 0 records total
+2026-04-15 22:28:10,724 - stock_analyzer - INFO - Step 2.5: Archiving processed files...
+2026-04-15 22:28:10,724 - stock_analyzer - INFO - Step 3: De-duplicating records...
+2026-04-15 22:28:10,724 - stock_analyzer - INFO -   De-duplication: 0 -> 0 unique
+2026-04-15 22:28:10,724 - stock_analyzer - INFO - Step 4: Storing records...
+2026-04-15 22:28:10,725 - stock_analyzer - INFO -   Stored 0 records, skipped 0 (no symbol)
+2026-04-15 22:28:10,725 - stock_analyzer - INFO - Step 5: Calculating signals...
+2026-04-15 22:28:10,727 - stock_analyzer - INFO -   Generated 0 signals
+2026-04-15 22:28:10,727 - stock_analyzer - INFO - Sync Cycle Timing Report
+========================================
+file_sync_start...............   0.00s
+file_sync_end.................   0.04s
+parsing_start.................   0.04s
+parsing_end...................   0.04s
+archive_start.................   0.04s
+archive_end...................   0.04s
+dedup_start...................   0.04s
+dedup_end.....................   0.04s
+storage_start.................   0.04s
+storage_end...................   0.04s
+signal_start..................   0.04s
+signal_end....................   0.05s
+cleanup.......................   0.05s
+----------------------------------------
+Total.........................   0.05s
+========================================
+2026-04-15 22:28:10,727 - stock_analyzer - INFO - === Sync Cycle #6 Complete ===
+
+2026-04-15 22:30:50,686 - stock_analyzer - INFO - === Starting Sync Cycle #6 ===
+2026-04-15 22:30:50,686 - stock_analyzer - INFO - Step 1: Scanning and syncing files...
+2026-04-15 22:30:50,741 - stock_analyzer - INFO -   Found 0 files to process
+2026-04-15 22:30:50,741 - stock_analyzer - INFO - Step 2: Parsing files...
+2026-04-15 22:30:50,742 - stock_analyzer - INFO -   Parsed 0 records total
+2026-04-15 22:30:50,742 - stock_analyzer - INFO - Step 2.5: Archiving processed files...
+2026-04-15 22:30:50,742 - stock_analyzer - INFO - Step 3: De-duplicating records...
+2026-04-15 22:30:50,742 - stock_analyzer - INFO -   De-duplication: 0 -> 0 unique
+2026-04-15 22:30:50,743 - stock_analyzer - INFO - Step 4: Storing records...
+2026-04-15 22:30:50,743 - stock_analyzer - INFO -   Stored 0 records, skipped 0 (no symbol)
+2026-04-15 22:30:50,743 - stock_analyzer - INFO - Step 5: Calculating signals...
+2026-04-15 22:30:50,746 - stock_analyzer - INFO -   Generated 0 signals
+2026-04-15 22:30:50,746 - stock_analyzer - INFO - Sync Cycle Timing Report
+========================================
+file_sync_start...............   0.00s
+file_sync_end.................   0.05s
+parsing_start.................   0.05s
+parsing_end...................   0.06s
+archive_start.................   0.06s
+archive_end...................   0.06s
+dedup_start...................   0.06s
+dedup_end.....................   0.06s
+storage_start.................   0.06s
+storage_end...................   0.06s
+signal_start..................   0.06s
+signal_end....................   0.06s
+cleanup.......................   0.06s
+----------------------------------------
+Total.........................   0.06s
+========================================
+2026-04-15 22:30:50,746 - stock_analyzer - INFO - === Sync Cycle #6 Complete ===
+
+2026-04-15 22:33:10,689 - stock_analyzer - INFO - === Starting Sync Cycle #7 ===
+2026-04-15 22:33:10,689 - stock_analyzer - INFO - Step 1: Scanning and syncing files...
+2026-04-15 22:33:10,737 - stock_analyzer - INFO -   Found 0 files to process
+2026-04-15 22:33:10,738 - stock_analyzer - INFO - Step 2: Parsing files...
+2026-04-15 22:33:10,738 - stock_analyzer - INFO -   Parsed 0 records total
+2026-04-15 22:33:10,738 - stock_analyzer - INFO - Step 2.5: Archiving processed files...
+2026-04-15 22:33:10,738 - stock_analyzer - INFO - Step 3: De-duplicating records...
+2026-04-15 22:33:10,738 - stock_analyzer - INFO -   De-duplication: 0 -> 0 unique
+2026-04-15 22:33:10,738 - stock_analyzer - INFO - Step 4: Storing records...
+2026-04-15 22:33:10,739 - stock_analyzer - INFO -   Stored 0 records, skipped 0 (no symbol)
+2026-04-15 22:33:10,739 - stock_analyzer - INFO - Step 5: Calculating signals...
+2026-04-15 22:33:10,742 - stock_analyzer - INFO -   Generated 0 signals
+2026-04-15 22:33:10,742 - stock_analyzer - INFO - Sync Cycle Timing Report
+========================================
+file_sync_start...............   0.00s
+file_sync_end.................   0.05s
+parsing_start.................   0.05s
+parsing_end...................   0.05s
+archive_start.................   0.05s
+archive_end...................   0.05s
+dedup_start...................   0.05s
+dedup_end.....................   0.05s
+storage_start.................   0.05s
+storage_end...................   0.05s
+signal_start..................   0.05s
+signal_end....................   0.05s
+cleanup.......................   0.05s
+----------------------------------------
+Total.........................   0.05s
+========================================
+2026-04-15 22:33:10,743 - stock_analyzer - INFO - === Sync Cycle #7 Complete ===
+
+2026-04-15 22:35:50,680 - stock_analyzer - INFO - === Starting Sync Cycle #7 ===
+2026-04-15 22:35:50,680 - stock_analyzer - INFO - Step 1: Scanning and syncing files...
+2026-04-15 22:35:50,732 - stock_analyzer - INFO -   Found 0 files to process
+2026-04-15 22:35:50,732 - stock_analyzer - INFO - Step 2: Parsing files...
+2026-04-15 22:35:50,732 - stock_analyzer - INFO -   Parsed 0 records total
+2026-04-15 22:35:50,732 - stock_analyzer - INFO - Step 2.5: Archiving processed files...
+2026-04-15 22:35:50,732 - stock_analyzer - INFO - Step 3: De-duplicating records...
+2026-04-15 22:35:50,733 - stock_analyzer - INFO -   De-duplication: 0 -> 0 unique
+2026-04-15 22:35:50,733 - stock_analyzer - INFO - Step 4: Storing records...
+2026-04-15 22:35:50,733 - stock_analyzer - INFO -   Stored 0 records, skipped 0 (no symbol)
+2026-04-15 22:35:50,733 - stock_analyzer - INFO - Step 5: Calculating signals...
+2026-04-15 22:35:50,737 - stock_analyzer - INFO -   Generated 0 signals
+2026-04-15 22:35:50,737 - stock_analyzer - INFO - Sync Cycle Timing Report
+========================================
+file_sync_start...............   0.00s
+file_sync_end.................   0.05s
+parsing_start.................   0.05s
+parsing_end...................   0.05s
+archive_start.................   0.05s
+archive_end...................   0.05s
+dedup_start...................   0.05s
+dedup_end.....................   0.05s
+storage_start.................   0.05s
+storage_end...................   0.05s
+signal_start..................   0.05s
+signal_end....................   0.06s
+cleanup.......................   0.06s
+----------------------------------------
+Total.........................   0.06s
+========================================
+2026-04-15 22:35:50,737 - stock_analyzer - INFO - === Sync Cycle #7 Complete ===
+
+2026-04-15 22:38:10,694 - stock_analyzer - INFO - === Starting Sync Cycle #8 ===
+2026-04-15 22:38:10,694 - stock_analyzer - INFO - Step 1: Scanning and syncing files...
+2026-04-15 22:38:10,738 - stock_analyzer - INFO -   Found 0 files to process
+2026-04-15 22:38:10,738 - stock_analyzer - INFO - Step 2: Parsing files...
+2026-04-15 22:38:10,738 - stock_analyzer - INFO -   Parsed 0 records total
+2026-04-15 22:38:10,738 - stock_analyzer - INFO - Step 2.5: Archiving processed files...
+2026-04-15 22:38:10,738 - stock_analyzer - INFO - Step 3: De-duplicating records...
+2026-04-15 22:38:10,739 - stock_analyzer - INFO -   De-duplication: 0 -> 0 unique
+2026-04-15 22:38:10,739 - stock_analyzer - INFO - Step 4: Storing records...
+2026-04-15 22:38:10,739 - stock_analyzer - INFO -   Stored 0 records, skipped 0 (no symbol)
+2026-04-15 22:38:10,739 - stock_analyzer - INFO - Step 5: Calculating signals...
+2026-04-15 22:38:10,741 - stock_analyzer - INFO -   Generated 0 signals
+2026-04-15 22:38:10,741 - stock_analyzer - INFO - Sync Cycle Timing Report
+========================================
+file_sync_start...............   0.00s
+file_sync_end.................   0.04s
+parsing_start.................   0.04s
+parsing_end...................   0.04s
+archive_start.................   0.04s
+archive_end...................   0.04s
+dedup_start...................   0.04s
+dedup_end.....................   0.04s
+storage_start.................   0.04s
+storage_end...................   0.04s
+signal_start..................   0.04s
+signal_end....................   0.05s
+cleanup.......................   0.05s
+----------------------------------------
+Total.........................   0.05s
+========================================
+2026-04-15 22:38:10,741 - stock_analyzer - INFO - === Sync Cycle #8 Complete ===
+
+2026-04-15 22:40:50,690 - stock_analyzer - INFO - === Starting Sync Cycle #8 ===
+2026-04-15 22:40:50,690 - stock_analyzer - INFO - Step 1: Scanning and syncing files...
+2026-04-15 22:40:50,734 - stock_analyzer - INFO -   Found 0 files to process
+2026-04-15 22:40:50,734 - stock_analyzer - INFO - Step 2: Parsing files...
+2026-04-15 22:40:50,734 - stock_analyzer - INFO -   Parsed 0 records total
+2026-04-15 22:40:50,734 - stock_analyzer - INFO - Step 2.5: Archiving processed files...
+2026-04-15 22:40:50,734 - stock_analyzer - INFO - Step 3: De-duplicating records...
+2026-04-15 22:40:50,734 - stock_analyzer - INFO -   De-duplication: 0 -> 0 unique
+2026-04-15 22:40:50,734 - stock_analyzer - INFO - Step 4: Storing records...
+2026-04-15 22:40:50,734 - stock_analyzer - INFO -   Stored 0 records, skipped 0 (no symbol)
+2026-04-15 22:40:50,734 - stock_analyzer - INFO - Step 5: Calculating signals...
+2026-04-15 22:40:50,738 - stock_analyzer - INFO -   Generated 0 signals
+2026-04-15 22:40:50,738 - stock_analyzer - INFO - Sync Cycle Timing Report
+========================================
+file_sync_start...............   0.00s
+file_sync_end.................   0.04s
+parsing_start.................   0.04s
+parsing_end...................   0.04s
+archive_start.................   0.04s
+archive_end...................   0.04s
+dedup_start...................   0.04s
+dedup_end.....................   0.04s
+storage_start.................   0.04s
+storage_end...................   0.04s
+signal_start..................   0.04s
+signal_end....................   0.05s
+cleanup.......................   0.05s
+----------------------------------------
+Total.........................   0.05s
+========================================
+2026-04-15 22:40:50,738 - stock_analyzer - INFO - === Sync Cycle #8 Complete ===
+
+2026-04-15 22:43:10,684 - stock_analyzer - INFO - === Starting Sync Cycle #9 ===
+2026-04-15 22:43:10,684 - stock_analyzer - INFO - Step 1: Scanning and syncing files...
+2026-04-15 22:43:10,735 - stock_analyzer - INFO -   Found 0 files to process
+2026-04-15 22:43:10,735 - stock_analyzer - INFO - Step 2: Parsing files...
+2026-04-15 22:43:10,735 - stock_analyzer - INFO -   Parsed 0 records total
+2026-04-15 22:43:10,736 - stock_analyzer - INFO - Step 2.5: Archiving processed files...
+2026-04-15 22:43:10,736 - stock_analyzer - INFO - Step 3: De-duplicating records...
+2026-04-15 22:43:10,736 - stock_analyzer - INFO -   De-duplication: 0 -> 0 unique
+2026-04-15 22:43:10,736 - stock_analyzer - INFO - Step 4: Storing records...
+2026-04-15 22:43:10,736 - stock_analyzer - INFO -   Stored 0 records, skipped 0 (no symbol)
+2026-04-15 22:43:10,736 - stock_analyzer - INFO - Step 5: Calculating signals...
+2026-04-15 22:43:10,740 - stock_analyzer - INFO -   Generated 0 signals
+2026-04-15 22:43:10,740 - stock_analyzer - INFO - Sync Cycle Timing Report
+========================================
+file_sync_start...............   0.00s
+file_sync_end.................   0.05s
+parsing_start.................   0.05s
+parsing_end...................   0.05s
+archive_start.................   0.05s
+archive_end...................   0.05s
+dedup_start...................   0.05s
+dedup_end.....................   0.05s
+storage_start.................   0.05s
+storage_end...................   0.05s
+signal_start..................   0.05s
+signal_end....................   0.06s
+cleanup.......................   0.06s
+----------------------------------------
+Total.........................   0.06s
+========================================
+2026-04-15 22:43:10,741 - stock_analyzer - INFO - === Sync Cycle #9 Complete ===
+
+2026-04-15 22:45:50,690 - stock_analyzer - INFO - === Starting Sync Cycle #9 ===
+2026-04-15 22:45:50,691 - stock_analyzer - INFO - Step 1: Scanning and syncing files...
+2026-04-15 22:45:50,750 - stock_analyzer - INFO -   Found 0 files to process
+2026-04-15 22:45:50,750 - stock_analyzer - INFO - Step 2: Parsing files...
+2026-04-15 22:45:50,750 - stock_analyzer - INFO -   Parsed 0 records total
+2026-04-15 22:45:50,750 - stock_analyzer - INFO - Step 2.5: Archiving processed files...
+2026-04-15 22:45:50,750 - stock_analyzer - INFO - Step 3: De-duplicating records...
+2026-04-15 22:45:50,751 - stock_analyzer - INFO -   De-duplication: 0 -> 0 unique
+2026-04-15 22:45:50,751 - stock_analyzer - INFO - Step 4: Storing records...
+2026-04-15 22:45:50,751 - stock_analyzer - INFO -   Stored 0 records, skipped 0 (no symbol)
+2026-04-15 22:45:50,751 - stock_analyzer - INFO - Step 5: Calculating signals...
+2026-04-15 22:45:50,754 - stock_analyzer - INFO -   Generated 0 signals
+2026-04-15 22:45:50,754 - stock_analyzer - INFO - Sync Cycle Timing Report
+========================================
+file_sync_start...............   0.00s
+file_sync_end.................   0.06s
+parsing_start.................   0.06s
+parsing_end...................   0.06s
+archive_start.................   0.06s
+archive_end...................   0.06s
+dedup_start...................   0.06s
+dedup_end.....................   0.06s
+storage_start.................   0.06s
+storage_end...................   0.06s
+signal_start..................   0.06s
+signal_end....................   0.06s
+cleanup.......................   0.06s
+----------------------------------------
+Total.........................   0.06s
+========================================
+2026-04-15 22:45:50,754 - stock_analyzer - INFO - === Sync Cycle #9 Complete ===
+
+2026-04-15 22:48:10,691 - stock_analyzer - INFO - === Starting Sync Cycle #10 ===
+2026-04-15 22:48:10,691 - stock_analyzer - INFO - Step 1: Scanning and syncing files...
+2026-04-15 22:48:10,741 - stock_analyzer - INFO -   Found 0 files to process
+2026-04-15 22:48:10,741 - stock_analyzer - INFO - Step 2: Parsing files...
+2026-04-15 22:48:10,741 - stock_analyzer - INFO -   Parsed 0 records total
+2026-04-15 22:48:10,741 - stock_analyzer - INFO - Step 2.5: Archiving processed files...
+2026-04-15 22:48:10,741 - stock_analyzer - INFO - Step 3: De-duplicating records...
+2026-04-15 22:48:10,741 - stock_analyzer - INFO -   De-duplication: 0 -> 0 unique
+2026-04-15 22:48:10,741 - stock_analyzer - INFO - Step 4: Storing records...
+2026-04-15 22:48:10,741 - stock_analyzer - INFO -   Stored 0 records, skipped 0 (no symbol)
+2026-04-15 22:48:10,741 - stock_analyzer - INFO - Step 5: Calculating signals...
+2026-04-15 22:48:10,745 - stock_analyzer - INFO -   Generated 0 signals
+2026-04-15 22:48:10,745 - stock_analyzer - INFO - Sync Cycle Timing Report
+========================================
+file_sync_start...............   0.00s
+file_sync_end.................   0.05s
+parsing_start.................   0.05s
+parsing_end...................   0.05s
+archive_start.................   0.05s
+archive_end...................   0.05s
+dedup_start...................   0.05s
+dedup_end.....................   0.05s
+storage_start.................   0.05s
+storage_end...................   0.05s
+signal_start..................   0.05s
+signal_end....................   0.05s
+cleanup.......................   0.05s
+----------------------------------------
+Total.........................   0.05s
+========================================
+2026-04-15 22:48:10,745 - stock_analyzer - INFO - === Sync Cycle #10 Complete ===
+
+2026-04-15 22:50:50,678 - stock_analyzer - INFO - === Starting Sync Cycle #10 ===
+2026-04-15 22:50:50,678 - stock_analyzer - INFO - Step 1: Scanning and syncing files...
+2026-04-15 22:50:50,719 - stock_analyzer - INFO -   Found 0 files to process
+2026-04-15 22:50:50,719 - stock_analyzer - INFO - Step 2: Parsing files...
+2026-04-15 22:50:50,720 - stock_analyzer - INFO -   Parsed 0 records total
+2026-04-15 22:50:50,720 - stock_analyzer - INFO - Step 2.5: Archiving processed files...
+2026-04-15 22:50:50,720 - stock_analyzer - INFO - Step 3: De-duplicating records...
+2026-04-15 22:50:50,720 - stock_analyzer - INFO -   De-duplication: 0 -> 0 unique
+2026-04-15 22:50:50,720 - stock_analyzer - INFO - Step 4: Storing records...
+2026-04-15 22:50:50,720 - stock_analyzer - INFO -   Stored 0 records, skipped 0 (no symbol)
+2026-04-15 22:50:50,720 - stock_analyzer - INFO - Step 5: Calculating signals...
+2026-04-15 22:50:50,723 - stock_analyzer - INFO -   Generated 0 signals
+2026-04-15 22:50:50,724 - stock_analyzer - INFO - Sync Cycle Timing Report
+========================================
+file_sync_start...............   0.00s
+file_sync_end.................   0.04s
+parsing_start.................   0.04s
+parsing_end...................   0.04s
+archive_start.................   0.04s
+archive_end...................   0.04s
+dedup_start...................   0.04s
+dedup_end.....................   0.04s
+storage_start.................   0.04s
+storage_end...................   0.04s
+signal_start..................   0.04s
+signal_end....................   0.05s
+cleanup.......................   0.05s
+----------------------------------------
+Total.........................   0.05s
+========================================
+2026-04-15 22:50:50,724 - stock_analyzer - INFO - === Sync Cycle #10 Complete ===
+
+2026-04-15 22:53:10,682 - stock_analyzer - INFO - === Starting Sync Cycle #11 ===
+2026-04-15 22:53:10,682 - stock_analyzer - INFO - Step 1: Scanning and syncing files...
+2026-04-15 22:53:10,726 - stock_analyzer - INFO -   Found 0 files to process
+2026-04-15 22:53:10,726 - stock_analyzer - INFO - Step 2: Parsing files...
+2026-04-15 22:53:10,726 - stock_analyzer - INFO -   Parsed 0 records total
+2026-04-15 22:53:10,726 - stock_analyzer - INFO - Step 2.5: Archiving processed files...
+2026-04-15 22:53:10,726 - stock_analyzer - INFO - Step 3: De-duplicating records...
+2026-04-15 22:53:10,726 - stock_analyzer - INFO -   De-duplication: 0 -> 0 unique
+2026-04-15 22:53:10,726 - stock_analyzer - INFO - Step 4: Storing records...
+2026-04-15 22:53:10,726 - stock_analyzer - INFO -   Stored 0 records, skipped 0 (no symbol)
+2026-04-15 22:53:10,727 - stock_analyzer - INFO - Step 5: Calculating signals...
+2026-04-15 22:53:10,729 - stock_analyzer - INFO -   Generated 0 signals
+2026-04-15 22:53:10,729 - stock_analyzer - INFO - Sync Cycle Timing Report
+========================================
+file_sync_start...............   0.00s
+file_sync_end.................   0.04s
+parsing_start.................   0.04s
+parsing_end...................   0.04s
+archive_start.................   0.04s
+archive_end...................   0.04s
+dedup_start...................   0.04s
+dedup_end.....................   0.04s
+storage_start.................   0.04s
+storage_end...................   0.04s
+signal_start..................   0.04s
+signal_end....................   0.05s
+cleanup.......................   0.05s
+----------------------------------------
+Total.........................   0.05s
+========================================
+2026-04-15 22:53:10,729 - stock_analyzer - INFO - === Sync Cycle #11 Complete ===
+
+2026-04-15 22:55:31,213 - stock_analyzer - INFO -   Stored 1235 records, skipped 14915 (no symbol)
+2026-04-15 22:55:31,213 - stock_analyzer - INFO - Step 5: Calculating signals...
+2026-04-15 22:55:31,213 - stock_analyzer - INFO -   Generated 0 signals
+2026-04-15 22:55:31,213 - stock_analyzer - INFO - Sync Cycle Timing Report
+========================================
+download_start................   0.00s
+download_end..................  36.70s
+file_sync_start...............  36.70s
+file_sync_end.................  37.31s
+parsing_start.................  37.31s
+parsing_end...................  55.18s
+archive_start.................  55.18s
+archive_end...................  55.43s
+dedup_start...................  55.43s
+dedup_end.....................  55.56s
+storage_start.................  55.56s
+storage_end................... 2755.56s
+signal_start.................. 2755.56s
+signal_end.................... 2755.56s
+cleanup....................... 2755.56s
+----------------------------------------
+Total......................... 2755.56s
+========================================
+2026-04-15 22:55:31,213 - stock_analyzer - INFO - === Sync Cycle #1 Complete ===
+
+2026-04-15 22:55:31,234 - stock_analyzer - INFO - Application started successfully. Press Ctrl+C to stop.
+2026-04-15 22:55:50,690 - stock_analyzer - INFO - === Starting Sync Cycle #11 ===
+2026-04-15 22:55:50,690 - stock_analyzer - INFO - Step 1: Scanning and syncing files...
+2026-04-15 22:55:50,733 - stock_analyzer - INFO -   Found 0 files to process
+2026-04-15 22:55:50,733 - stock_analyzer - INFO - Step 2: Parsing files...
+2026-04-15 22:55:50,733 - stock_analyzer - INFO -   Parsed 0 records total
+2026-04-15 22:55:50,733 - stock_analyzer - INFO - Step 2.5: Archiving processed files...
+2026-04-15 22:55:50,734 - stock_analyzer - INFO - Step 3: De-duplicating records...
+2026-04-15 22:55:50,734 - stock_analyzer - INFO -   De-duplication: 0 -> 0 unique
+2026-04-15 22:55:50,734 - stock_analyzer - INFO - Step 4: Storing records...
+2026-04-15 22:55:50,734 - stock_analyzer - INFO -   Stored 0 records, skipped 0 (no symbol)
+2026-04-15 22:55:50,734 - stock_analyzer - INFO - Step 5: Calculating signals...
+2026-04-15 22:55:50,737 - stock_analyzer - INFO -   Generated 0 signals
+2026-04-15 22:55:50,737 - stock_analyzer - INFO - Sync Cycle Timing Report
+========================================
+file_sync_start...............   0.00s
+file_sync_end.................   0.04s
+parsing_start.................   0.04s
+parsing_end...................   0.04s
+archive_start.................   0.04s
+archive_end...................   0.04s
+dedup_start...................   0.04s
+dedup_end.....................   0.04s
+storage_start.................   0.04s
+storage_end...................   0.04s
+signal_start..................   0.04s
+signal_end....................   0.05s
+cleanup.......................   0.05s
+----------------------------------------
+Total.........................   0.05s
+========================================
+2026-04-15 22:55:50,738 - stock_analyzer - INFO - === Sync Cycle #11 Complete ===
+
+2026-04-15 22:58:10,682 - stock_analyzer - INFO - === Starting Sync Cycle #12 ===
+2026-04-15 22:58:10,682 - stock_analyzer - INFO - Step 1: Scanning and syncing files...
+2026-04-15 22:58:10,749 - stock_analyzer - INFO -   Found 0 files to process
+2026-04-15 22:58:10,749 - stock_analyzer - INFO - Step 2: Parsing files...
+2026-04-15 22:58:10,749 - stock_analyzer - INFO -   Parsed 0 records total
+2026-04-15 22:58:10,749 - stock_analyzer - INFO - Step 2.5: Archiving processed files...
+2026-04-15 22:58:10,749 - stock_analyzer - INFO - Step 3: De-duplicating records...
+2026-04-15 22:58:10,749 - stock_analyzer - INFO -   De-duplication: 0 -> 0 unique
+2026-04-15 22:58:10,749 - stock_analyzer - INFO - Step 4: Storing records...
+2026-04-15 22:58:10,750 - stock_analyzer - INFO -   Stored 0 records, skipped 0 (no symbol)
+2026-04-15 22:58:10,750 - stock_analyzer - INFO - Step 5: Calculating signals...
+2026-04-15 22:58:10,753 - stock_analyzer - INFO -   Generated 0 signals
+2026-04-15 22:58:10,753 - stock_analyzer - INFO - Sync Cycle Timing Report
+========================================
+file_sync_start...............   0.00s
+file_sync_end.................   0.07s
+parsing_start.................   0.07s
+parsing_end...................   0.07s
+archive_start.................   0.07s
+archive_end...................   0.07s
+dedup_start...................   0.07s
+dedup_end.....................   0.07s
+storage_start.................   0.07s
+storage_end...................   0.07s
+signal_start..................   0.07s
+signal_end....................   0.07s
+cleanup.......................   0.07s
+----------------------------------------
+Total.........................   0.07s
+========================================
+2026-04-15 22:58:10,754 - stock_analyzer - INFO - === Sync Cycle #12 Complete ===
+
+2026-04-15 23:00:31,242 - stock_analyzer - INFO - === Starting Sync Cycle #2 ===
+2026-04-15 23:00:31,242 - stock_analyzer - INFO - Step 0: Downloading RSS feeds from URLs...
+2026-04-15 23:00:38,807 - stock_analyzer - INFO -   Downloaded 30 RSS feeds
+2026-04-15 23:00:38,808 - stock_analyzer - INFO - Step 1: Scanning and syncing files...
+2026-04-15 23:00:39,383 - stock_analyzer - INFO -   Found 27 files to process
+2026-04-15 23:00:39,383 - stock_analyzer - INFO - Step 2: Parsing files...
+2026-04-15 23:00:50,684 - stock_analyzer - INFO - === Starting Sync Cycle #12 ===
+2026-04-15 23:00:50,684 - stock_analyzer - INFO - Step 1: Scanning and syncing files...
+2026-04-15 23:00:50,733 - stock_analyzer - INFO -   Found 6 files to process
+2026-04-15 23:00:50,733 - stock_analyzer - INFO - Step 2: Parsing files...
+2026-04-15 23:00:56,729 - stock_analyzer - INFO -   Parsed 17514 records total
+2026-04-15 23:00:56,729 - stock_analyzer - INFO - Step 2.5: Archiving processed files...
+2026-04-15 23:00:56,973 - stock_analyzer - INFO -   Archived 27 files, 0 failures
+2026-04-15 23:00:56,973 - stock_analyzer - INFO - Step 3: De-duplicating records...
+2026-04-15 23:00:57,107 - stock_analyzer - INFO -   De-duplication: 17514 -> 17183 unique
+2026-04-15 23:00:57,107 - stock_analyzer - INFO - Step 4: Storing records...
+2026-04-15 23:01:07,407 - stock_analyzer - INFO -   Parsed 15797 records total
+2026-04-15 23:01:07,407 - stock_analyzer - INFO - Step 2.5: Archiving processed files...
+2026-04-15 23:01:07,554 - stock_analyzer - INFO -   Archived 6 files, 0 failures
+2026-04-15 23:01:07,555 - stock_analyzer - INFO - Step 3: De-duplicating records...
+2026-04-15 23:01:07,677 - stock_analyzer - INFO -   De-duplication: 15797 -> 15779 unique
+2026-04-15 23:01:07,678 - stock_analyzer - INFO - Step 4: Storing records...
+2026-04-15 23:03:10,705 - stock_analyzer - INFO - === Starting Sync Cycle #13 ===
+2026-04-15 23:03:10,706 - stock_analyzer - INFO - Step 1: Scanning and syncing files...
+2026-04-15 23:03:10,750 - stock_analyzer - INFO -   Found 0 files to process
+2026-04-15 23:03:10,750 - stock_analyzer - INFO - Step 2: Parsing files...
+2026-04-15 23:03:10,750 - stock_analyzer - INFO -   Parsed 0 records total
+2026-04-15 23:03:10,751 - stock_analyzer - INFO - Step 2.5: Archiving processed files...
+2026-04-15 23:03:10,751 - stock_analyzer - INFO - Step 3: De-duplicating records...
+2026-04-15 23:03:10,751 - stock_analyzer - INFO -   De-duplication: 0 -> 0 unique
+2026-04-15 23:03:10,751 - stock_analyzer - INFO - Step 4: Storing records...
+2026-04-15 23:03:10,751 - stock_analyzer - INFO -   Stored 0 records, skipped 0 (no symbol)
+2026-04-15 23:03:10,751 - stock_analyzer - INFO - Step 5: Calculating signals...
+2026-04-15 23:03:10,754 - stock_analyzer - INFO -   Generated 0 signals
+2026-04-15 23:03:10,754 - stock_analyzer - INFO - Sync Cycle Timing Report
+========================================
+file_sync_start...............   0.00s
+file_sync_end.................   0.05s
+parsing_start.................   0.05s
+parsing_end...................   0.05s
+archive_start.................   0.05s
+archive_end...................   0.05s
+dedup_start...................   0.05s
+dedup_end.....................   0.05s
+storage_start.................   0.05s
+storage_end...................   0.05s
+signal_start..................   0.05s
+signal_end....................   0.05s
+cleanup.......................   0.05s
+----------------------------------------
+Total.........................   0.05s
+========================================
+2026-04-15 23:03:10,754 - stock_analyzer - INFO - === Sync Cycle #13 Complete ===
+
+2026-04-15 23:08:10,685 - stock_analyzer - INFO - === Starting Sync Cycle #14 ===
+2026-04-15 23:08:10,685 - stock_analyzer - INFO - Step 1: Scanning and syncing files...
+2026-04-15 23:08:10,736 - stock_analyzer - INFO -   Found 0 files to process
+2026-04-15 23:08:10,737 - stock_analyzer - INFO - Step 2: Parsing files...
+2026-04-15 23:08:10,737 - stock_analyzer - INFO -   Parsed 0 records total
+2026-04-15 23:08:10,737 - stock_analyzer - INFO - Step 2.5: Archiving processed files...
+2026-04-15 23:08:10,737 - stock_analyzer - INFO - Step 3: De-duplicating records...
+2026-04-15 23:08:10,737 - stock_analyzer - INFO -   De-duplication: 0 -> 0 unique
+2026-04-15 23:08:10,737 - stock_analyzer - INFO - Step 4: Storing records...
+2026-04-15 23:08:10,737 - stock_analyzer - INFO -   Stored 0 records, skipped 0 (no symbol)
+2026-04-15 23:08:10,737 - stock_analyzer - INFO - Step 5: Calculating signals...
+2026-04-15 23:08:10,740 - stock_analyzer - INFO -   Generated 0 signals
+2026-04-15 23:08:10,740 - stock_analyzer - INFO - Sync Cycle Timing Report
+========================================
+file_sync_start...............   0.00s
+file_sync_end.................   0.05s
+parsing_start.................   0.05s
+parsing_end...................   0.05s
+archive_start.................   0.05s
+archive_end...................   0.05s
+dedup_start...................   0.05s
+dedup_end.....................   0.05s
+storage_start.................   0.05s
+storage_end...................   0.05s
+signal_start..................   0.05s
+signal_end....................   0.05s
+cleanup.......................   0.05s
+----------------------------------------
+Total.........................   0.05s
+========================================
+2026-04-15 23:08:10,740 - stock_analyzer - INFO - === Sync Cycle #14 Complete ===
+
+2026-04-15 23:13:10,683 - stock_analyzer - INFO - === Starting Sync Cycle #15 ===
+2026-04-15 23:13:10,683 - stock_analyzer - INFO - Step 1: Scanning and syncing files...
+2026-04-15 23:13:10,724 - stock_analyzer - INFO -   Found 0 files to process
+2026-04-15 23:13:10,724 - stock_analyzer - INFO - Step 2: Parsing files...
+2026-04-15 23:13:10,724 - stock_analyzer - INFO -   Parsed 0 records total
+2026-04-15 23:13:10,725 - stock_analyzer - INFO - Step 2.5: Archiving processed files...
+2026-04-15 23:13:10,725 - stock_analyzer - INFO - Step 3: De-duplicating records...
+2026-04-15 23:13:10,725 - stock_analyzer - INFO -   De-duplication: 0 -> 0 unique
+2026-04-15 23:13:10,725 - stock_analyzer - INFO - Step 4: Storing records...
+2026-04-15 23:13:10,725 - stock_analyzer - INFO -   Stored 0 records, skipped 0 (no symbol)
+2026-04-15 23:13:10,725 - stock_analyzer - INFO - Step 5: Calculating signals...
+2026-04-15 23:13:10,728 - stock_analyzer - INFO -   Generated 0 signals
+2026-04-15 23:13:10,728 - stock_analyzer - INFO - Sync Cycle Timing Report
+========================================
+file_sync_start...............   0.00s
+file_sync_end.................   0.04s
+parsing_start.................   0.04s
+parsing_end...................   0.04s
+archive_start.................   0.04s
+archive_end...................   0.04s
+dedup_start...................   0.04s
+dedup_end.....................   0.04s
+storage_start.................   0.04s
+storage_end...................   0.04s
+signal_start..................   0.04s
+signal_end....................   0.05s
+cleanup.......................   0.05s
+----------------------------------------
+Total.........................   0.05s
+========================================
+2026-04-15 23:13:10,728 - stock_analyzer - INFO - === Sync Cycle #15 Complete ===
+
+2026-04-15 23:18:10,681 - stock_analyzer - INFO - === Starting Sync Cycle #16 ===
+2026-04-15 23:18:10,681 - stock_analyzer - INFO - Step 1: Scanning and syncing files...
+2026-04-15 23:18:10,739 - stock_analyzer - INFO -   Found 0 files to process
+2026-04-15 23:18:10,739 - stock_analyzer - INFO - Step 2: Parsing files...
+2026-04-15 23:18:10,739 - stock_analyzer - INFO -   Parsed 0 records total
+2026-04-15 23:18:10,739 - stock_analyzer - INFO - Step 2.5: Archiving processed files...
+2026-04-15 23:18:10,739 - stock_analyzer - INFO - Step 3: De-duplicating records...
+2026-04-15 23:18:10,739 - stock_analyzer - INFO -   De-duplication: 0 -> 0 unique
+2026-04-15 23:18:10,740 - stock_analyzer - INFO - Step 4: Storing records...
+2026-04-15 23:18:10,740 - stock_analyzer - INFO -   Stored 0 records, skipped 0 (no symbol)
+2026-04-15 23:18:10,740 - stock_analyzer - INFO - Step 5: Calculating signals...
+2026-04-15 23:18:10,743 - stock_analyzer - INFO -   Generated 0 signals
+2026-04-15 23:18:10,744 - stock_analyzer - INFO - Sync Cycle Timing Report
+========================================
+file_sync_start...............   0.00s
+file_sync_end.................   0.06s
+parsing_start.................   0.06s
+parsing_end...................   0.06s
+archive_start.................   0.06s
+archive_end...................   0.06s
+dedup_start...................   0.06s
+dedup_end.....................   0.06s
+storage_start.................   0.06s
+storage_end...................   0.06s
+signal_start..................   0.06s
+signal_end....................   0.06s
+cleanup.......................   0.06s
+----------------------------------------
+Total.........................   0.06s
+========================================
+2026-04-15 23:18:10,744 - stock_analyzer - INFO - === Sync Cycle #16 Complete ===
+
+2026-04-15 23:23:10,683 - stock_analyzer - INFO - === Starting Sync Cycle #17 ===
+2026-04-15 23:23:10,684 - stock_analyzer - INFO - Step 1: Scanning and syncing files...
+2026-04-15 23:23:10,735 - stock_analyzer - INFO -   Found 0 files to process
+2026-04-15 23:23:10,735 - stock_analyzer - INFO - Step 2: Parsing files...
+2026-04-15 23:23:10,735 - stock_analyzer - INFO -   Parsed 0 records total
+2026-04-15 23:23:10,735 - stock_analyzer - INFO - Step 2.5: Archiving processed files...
+2026-04-15 23:23:10,735 - stock_analyzer - INFO - Step 3: De-duplicating records...
+2026-04-15 23:23:10,735 - stock_analyzer - INFO -   De-duplication: 0 -> 0 unique
+2026-04-15 23:23:10,736 - stock_analyzer - INFO - Step 4: Storing records...
+2026-04-15 23:23:10,736 - stock_analyzer - INFO -   Stored 0 records, skipped 0 (no symbol)
+2026-04-15 23:23:10,736 - stock_analyzer - INFO - Step 5: Calculating signals...
+2026-04-15 23:23:10,739 - stock_analyzer - INFO -   Generated 0 signals
+2026-04-15 23:23:10,740 - stock_analyzer - INFO - Sync Cycle Timing Report
+========================================
+file_sync_start...............   0.00s
+file_sync_end.................   0.05s
+parsing_start.................   0.05s
+parsing_end...................   0.05s
+archive_start.................   0.05s
+archive_end...................   0.05s
+dedup_start...................   0.05s
+dedup_end.....................   0.05s
+storage_start.................   0.05s
+storage_end...................   0.05s
+signal_start..................   0.05s
+signal_end....................   0.06s
+cleanup.......................   0.06s
+----------------------------------------
+Total.........................   0.06s
+========================================
+2026-04-15 23:23:10,740 - stock_analyzer - INFO - === Sync Cycle #17 Complete ===
+
+2026-04-15 23:28:10,680 - stock_analyzer - INFO - === Starting Sync Cycle #18 ===
+2026-04-15 23:28:10,680 - stock_analyzer - INFO - Step 1: Scanning and syncing files...
+2026-04-15 23:28:10,727 - stock_analyzer - INFO -   Found 0 files to process
+2026-04-15 23:28:10,728 - stock_analyzer - INFO - Step 2: Parsing files...
+2026-04-15 23:28:10,728 - stock_analyzer - INFO -   Parsed 0 records total
+2026-04-15 23:28:10,728 - stock_analyzer - INFO - Step 2.5: Archiving processed files...
+2026-04-15 23:28:10,728 - stock_analyzer - INFO - Step 3: De-duplicating records...
+2026-04-15 23:28:10,728 - stock_analyzer - INFO -   De-duplication: 0 -> 0 unique
+2026-04-15 23:28:10,728 - stock_analyzer - INFO - Step 4: Storing records...
+2026-04-15 23:28:10,729 - stock_analyzer - INFO -   Stored 0 records, skipped 0 (no symbol)
+2026-04-15 23:28:10,729 - stock_analyzer - INFO - Step 5: Calculating signals...
+2026-04-15 23:28:10,731 - stock_analyzer - INFO -   Generated 0 signals
+2026-04-15 23:28:10,732 - stock_analyzer - INFO - Sync Cycle Timing Report
+========================================
+file_sync_start...............   0.00s
+file_sync_end.................   0.05s
+parsing_start.................   0.05s
+parsing_end...................   0.05s
+archive_start.................   0.05s
+archive_end...................   0.05s
+dedup_start...................   0.05s
+dedup_end.....................   0.05s
+storage_start.................   0.05s
+storage_end...................   0.05s
+signal_start..................   0.05s
+signal_end....................   0.05s
+cleanup.......................   0.05s
+----------------------------------------
+Total.........................   0.05s
+========================================
+2026-04-15 23:28:10,732 - stock_analyzer - INFO - === Sync Cycle #18 Complete ===
+
+2026-04-15 23:33:10,694 - stock_analyzer - INFO - === Starting Sync Cycle #19 ===
+2026-04-15 23:33:10,694 - stock_analyzer - INFO - Step 1: Scanning and syncing files...
+2026-04-15 23:33:10,750 - stock_analyzer - INFO -   Found 0 files to process
+2026-04-15 23:33:10,750 - stock_analyzer - INFO - Step 2: Parsing files...
+2026-04-15 23:33:10,750 - stock_analyzer - INFO -   Parsed 0 records total
+2026-04-15 23:33:10,751 - stock_analyzer - INFO - Step 2.5: Archiving processed files...
+2026-04-15 23:33:10,751 - stock_analyzer - INFO - Step 3: De-duplicating records...
+2026-04-15 23:33:10,751 - stock_analyzer - INFO -   De-duplication: 0 -> 0 unique
+2026-04-15 23:33:10,751 - stock_analyzer - INFO - Step 4: Storing records...
+2026-04-15 23:33:10,751 - stock_analyzer - INFO -   Stored 0 records, skipped 0 (no symbol)
+2026-04-15 23:33:10,751 - stock_analyzer - INFO - Step 5: Calculating signals...
+2026-04-15 23:33:10,754 - stock_analyzer - INFO -   Generated 0 signals
+2026-04-15 23:33:10,756 - stock_analyzer - INFO - Sync Cycle Timing Report
+========================================
+file_sync_start...............   0.00s
+file_sync_end.................   0.06s
+parsing_start.................   0.06s
+parsing_end...................   0.06s
+archive_start.................   0.06s
+archive_end...................   0.06s
+dedup_start...................   0.06s
+dedup_end.....................   0.06s
+storage_start.................   0.06s
+storage_end...................   0.06s
+signal_start..................   0.06s
+signal_end....................   0.06s
+cleanup.......................   0.06s
+----------------------------------------
+Total.........................   0.06s
+========================================
+2026-04-15 23:33:10,756 - stock_analyzer - INFO - === Sync Cycle #19 Complete ===
+
