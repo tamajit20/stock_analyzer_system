@@ -80,6 +80,8 @@ CREATE TABLE IF NOT EXISTS raw_5min_snapshots (
     insider_sells INTEGER DEFAULT 0,
     insider_buy_quantity DECIMAL DEFAULT 0,
     insider_sell_quantity DECIMAL DEFAULT 0,
+    insider_buy_value DECIMAL DEFAULT 0,
+    insider_sell_value DECIMAL DEFAULT 0,
     insider_sentiment TEXT,
     
     -- Corporate actions
@@ -155,6 +157,8 @@ CREATE TABLE IF NOT EXISTS archive_daily (
     insider_activity INTEGER,
     insider_buy_count INTEGER,
     insider_sell_count INTEGER,
+    insider_buy_value_total DECIMAL DEFAULT 0,
+    insider_sell_value_total DECIMAL DEFAULT 0,
     fii_holdings DECIMAL,
     fii_change_daily DECIMAL,
     

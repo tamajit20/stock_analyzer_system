@@ -7,6 +7,7 @@ import sys
 import time
 import ssl
 import urllib.request
+import urllib.error
 from pathlib import Path
 from datetime import datetime
 from typing import Dict
@@ -22,6 +23,8 @@ from config import (
     TEST_MODE,
     RSS_FEEDS,
     DATA_SOURCE_ROOT,
+    RSS_FEEDS_DIR,
+    DOWNLOAD_RETRY,
     validate_config,
 )
 from database.models_sqlserver import (
@@ -31,13 +34,14 @@ from database.models_sqlserver import (
     CompanyModel,
     SnapshotModel,
     SignalModel,
+    UnmatchedRecordModel,
 )
 from sync_engine.file_sync import FileSyncEngine, FileSyncStats
 from sync_engine.file_archive import FileArchiveManager
 from sync_engine.deduplicator import DeduplicationEngine, DuplicationStats
 from parsers.rss_parser import RSSParser
 from filing_scorer import classify_filing
-from filing_downloader import extract_filing_content, parse_xbrl_structured_data
+from filing_downloader import extract_filing_content, parse_xbrl_structured_data, _logged_issues_cache
 from analysis.signal_scorer import SignalScorer, SignalClassifier, SignalExplainer
 from alerts.alert_manager import AlertManager, AlertFilter, AlertLogger
 from scheduler.scheduler import SchedulerManager
@@ -88,6 +92,7 @@ class StockAnalyzerApp:
         self.alert_filter = AlertFilter(ALERT_CONFIG)
         self.alert_logger = AlertLogger(self.db)
         self.scheduler = SchedulerManager(self.db, SCHEDULER_CONFIG)
+        self.unmatched_records = UnmatchedRecordModel(self.db)
 
         # Counters
         self.sync_cycle_count = 0
@@ -106,28 +111,59 @@ class StockAnalyzerApp:
         ctx.check_hostname = False
         ctx.verify_mode = ssl.CERT_NONE
 
+        max_retries = DOWNLOAD_RETRY["max_retries"]
+        backoff_base = DOWNLOAD_RETRY["backoff_base"]
+        backoff_factor = DOWNLOAD_RETRY["backoff_factor"]
+        backoff_max = DOWNLOAD_RETRY["backoff_max"]
+        retry_on_status = DOWNLOAD_RETRY["retry_on_status"]
+        rss_timeout = DOWNLOAD_RETRY["rss_timeout"]
+
         downloaded = 0
         for feed in enabled_feeds:
             exchange = feed.get("exchange", "OTHER")
             url = feed["url"]
             filename = url.split("/")[-1]
-            dest_dir = DATA_SOURCE_ROOT / "RSSFeeds" / exchange
+            dest_dir = RSS_FEEDS_DIR / exchange
             dest_dir.mkdir(parents=True, exist_ok=True)
             dest_file = dest_dir / filename
 
-            try:
-                req = urllib.request.Request(url, headers={
-                    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) StockAnalyzer/1.0"
-                })
-                with urllib.request.urlopen(req, timeout=30, context=ctx) as resp:
-                    data = resp.read()
-                if len(data) > 100:  # skip empty/error responses
-                    dest_file.write_bytes(data)
-                    downloaded += 1
-                else:
-                    logger.warning(f"Empty response from {url}")
-            except Exception as e:
-                logger.warning(f"Failed to download {feed['name']}: {e}")
+            last_error = None
+            for attempt in range(1, max_retries + 2):
+                try:
+                    req = urllib.request.Request(url, headers={
+                        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) StockAnalyzer/1.0"
+                    })
+                    with urllib.request.urlopen(req, timeout=rss_timeout, context=ctx) as resp:
+                        data = resp.read()
+                    if len(data) > 100:
+                        dest_file.write_bytes(data)
+                        downloaded += 1
+                        if attempt > 1:
+                            logger.info(f"RSS feed downloaded on attempt {attempt}: {feed['name']}")
+                        last_error = None
+                        break  # success
+                    else:
+                        logger.warning(f"Empty response from {url}")
+                        break  # empty response is not retryable
+                except urllib.error.HTTPError as e:
+                    last_error = e
+                    if e.code not in retry_on_status:
+                        logger.warning(f"RSS download HTTP {e.code} (not retryable): {feed['name']}")
+                        break
+                    logger.warning(f"RSS download HTTP {e.code} (attempt {attempt}/{max_retries + 1}): {feed['name']}")
+                except (urllib.error.URLError, TimeoutError, OSError) as e:
+                    last_error = e
+                    logger.warning(f"RSS download error (attempt {attempt}/{max_retries + 1}): {feed['name']} — {e}")
+                except Exception as e:
+                    last_error = e
+                    logger.warning(f"RSS download error (attempt {attempt}/{max_retries + 1}): {feed['name']} — {e}")
+
+                if attempt <= max_retries:
+                    delay = min(backoff_base * (backoff_factor ** (attempt - 1)), backoff_max)
+                    time.sleep(delay)
+
+            if last_error:
+                logger.warning(f"Failed to download {feed['name']} after {max_retries + 1} attempts: {last_error}")
 
         return downloaded
 
@@ -135,6 +171,8 @@ class StockAnalyzerApp:
         """Execute one complete sync cycle"""
         timer = SyncCycleTimer()
         timer.start_cycle()
+        # Reset per-cycle issue dedup so every run logs fresh issues
+        _logged_issues_cache.clear()
 
         try:
             self.sync_cycle_count += 1
@@ -311,6 +349,25 @@ class StockAnalyzerApp:
                         else:
                             stored_count += 1
                     else:
+                        # No symbol extracted - store for manual review.
+                        # Skip filing content download — unmatched table has no content column
+                        # and downloading 270+ files per cycle costs 300+ seconds.
+                        filing_cat, filing_score = classify_filing(
+                            record.get("title", ""),
+                            record.get("description", ""),
+                            record.get("link", ""),
+                            "",  # no content needed for classification
+                        )
+                        self.unmatched_records.add_unmatched(
+                            title=record.get("title", ""),
+                            link=record.get("link", ""),
+                            description=record.get("description", ""),
+                            pub_date=record.get("pub_date", datetime.now()),
+                            source_file=record.get("_source_file", ""),
+                            data_source=record.get("_exchange", "RSS"),
+                            filing_category=filing_cat,
+                            filing_score=filing_score,
+                        )
                         skipped_count += 1
 
                 except Exception as e:
@@ -319,15 +376,18 @@ class StockAnalyzerApp:
             logger.info(f"  Stored {stored_count} records, skipped {skipped_count} (no symbol)")
             timer.mark_checkpoint("storage_end")
 
-            # Step 5: Calculate signals (for stocks with recent data)
+            # Step 5: Calculate signals — only for symbols active this cycle
             timer.mark_checkpoint("signal_start")
             logger.info("Step 5: Calculating signals...")
 
-            company_model = CompanyModel(self.db)
-            stocks = company_model.get_all_active()
+            # Score only symbols that had records stored/processed this cycle.
+            # Scoring all ~2000 companies every cycle wastes time on stocks with no new data.
+            symbols_this_cycle = list({
+                r.get("symbol") for r in unique_records if r.get("symbol")
+            })
             signals_generated = 0
 
-            for symbol in stocks[:10]:  # Limit for first cycle
+            for symbol in symbols_this_cycle:
                 try:
                     score, score_breakdown = self.signal_scorer.calculate_total_score(
                         symbol
@@ -342,6 +402,7 @@ class StockAnalyzerApp:
                                 "watch_signal": 30,
                                 "strong_signal": 85,
                             },
+                            score_breakdown  # Pass breakdown so classifier can check if data exists
                         )
 
                         # Generate explanation

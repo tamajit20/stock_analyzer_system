@@ -77,6 +77,8 @@ class DataAggregator:
                             SUM(ISNULL(insider_sells, 0))        AS insider_sell_count,
                             SUM(ISNULL(insider_buys, 0))
                               + SUM(ISNULL(insider_sells, 0))    AS insider_activity,
+                            SUM(ISNULL(insider_buy_value, 0))    AS insider_buy_value_total,
+                            SUM(ISNULL(insider_sell_value, 0))   AS insider_sell_value_total,
                             MAX(fii_holding_percent)             AS fii_holdings,
                             MAX(corporate_action)                AS corporate_action,
                             MAX(dividend_ex_date)                AS dividend_ex_date
@@ -120,15 +122,17 @@ class DataAggregator:
                             symbol, date,
                             avg_revenue, avg_profit, avg_eps,
                             insider_activity, insider_buy_count, insider_sell_count,
+                            insider_buy_value_total, insider_sell_value_total,
                             fii_holdings, fii_change_daily,
                             corporate_action, dividend_ex_date,
                             filing_count, max_filing_score, avg_filing_score, top_filing_category
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                         """,
                         (
                             symbol, target_date,
                             agg["avg_revenue"], agg["avg_profit"], agg["avg_eps"],
                             agg["insider_activity"], agg["insider_buy_count"], agg["insider_sell_count"],
+                            agg["insider_buy_value_total"], agg["insider_sell_value_total"],
                             agg["fii_holdings"], fii_change,
                             agg["corporate_action"], agg["dividend_ex_date"],
                             filing_agg["filing_count"] if filing_agg else 0,

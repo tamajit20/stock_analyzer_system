@@ -1,0 +1,24 @@
+# Exclude large/generated directories from the Docker build context
+venv/
+__pycache__/
+*.pyc
+*.pyo
+
+# Runtime directories (mounted as volumes at runtime)
+logs/
+archive/
+
+# Local data files (mounted as read-only volume via DATA_FILES_PATH)
+Files/
+
+# Secrets and local env files
+.env
+.env.*
+
+# Git metadata
+.git/
+.gitignore
+
+# Editor files
+.vscode/
+*.db

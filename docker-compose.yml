@@ -1,0 +1,75 @@
+# ============================================================
+# Stock Analyzer System — Docker Compose
+#
+# Services:
+#   analyzer   — main.py (RSS download -> parse -> score -> alert)
+#   dashboard  — dashboard_server.py (Flask UI at :5051 on host, :5050 in container)
+#
+# Both containers connect to the SQL Server running on the
+# Windows host (TAMAJITLAPTOP\SQLEXPRESS) via host.docker.internal.
+#
+# PRE-REQUISITES on the host SQL Server:
+#   1. SQL Server Configuration Manager -> TCP/IP -> Enabled
+#   2. SQL Server Browser service -> Running
+#   3. SQL Server -> Security -> SQL Server and Windows Authentication mode
+#   4. sa account enabled with a password  (or create a dedicated login)
+#
+# Configure in:  .env.docker
+# Start with:    deploy.bat  (or: docker compose --env-file .env.docker up -d)
+# Stop with:     stop.bat    (or: docker compose --env-file .env.docker down)
+# View logs:     docker compose logs -f
+# ============================================================
+
+services:
+
+  # ──────────────────────────────────────────────────────────
+  # Main Analyzer Process
+  # Runs a sync cycle every 5 minutes (change in config.py).
+  # Also runs daily/weekly/quarterly/annual archive pipelines.
+  # ──────────────────────────────────────────────────────────
+  analyzer:
+    build: .
+    container_name: stock_analyzer
+    env_file: .env.docker
+    environment:
+      # host.docker.internal resolves to the Windows host machine
+      DB_SERVER:        "host.docker.internal,1433"
+      DB_NAME:          "${DB_NAME:-StockAnalyzerDB}"
+      DB_USER:          "${DB_USER}"
+      DB_PASSWORD:      "${DB_PASSWORD}"
+      DATA_SOURCE_ROOT: /data/files
+      RSS_FEEDS_DIR:    /app/rss_feeds
+    volumes:
+      - "${DATA_FILES_PATH:-d:/Share/StockAnalyzer/Files}:/data/files:ro"
+      - "d:/Share/StockerAnalyzerProd/archive:/app/archive"
+      - "d:/Share/StockerAnalyzerProd/logs:/app/logs"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    restart: unless-stopped
+
+  # ──────────────────────────────────────────────────────────
+  # Dashboard (Flask)
+  # Docker/prod : http://localhost:5051  (maps to internal :5050)
+  # Local/test  : http://localhost:5050  (run dashboard_server.py directly)
+  # ──────────────────────────────────────────────────────────
+  dashboard:
+    build: .
+    container_name: stock_dashboard
+    env_file: .env.docker
+    environment:
+      DB_SERVER:        "host.docker.internal,1433"
+      DB_NAME:          "${DB_NAME:-StockAnalyzerDB}"
+      DB_USER:          "${DB_USER}"
+      DB_PASSWORD:      "${DB_PASSWORD}"
+      DATA_SOURCE_ROOT: /data/files
+      RSS_FEEDS_DIR:    /app/rss_feeds
+    command: ["python", "-u", "dashboard_server.py"]
+    ports:
+      - "5051:5050"
+    volumes:
+      - "${DATA_FILES_PATH:-d:/Share/StockAnalyzer/Files}:/data/files:ro"
+      - "d:/Share/StockerAnalyzerProd/archive:/app/archive"
+      - "d:/Share/StockerAnalyzerProd/logs:/app/logs"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    restart: unless-stopped

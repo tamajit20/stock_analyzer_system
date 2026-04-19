@@ -1,6 +1,8 @@
 """
 Signal Scoring Engine
-Calculate 0-100 buy signal score based on multiple factors
+Calculate 0-100 buy signal score based on multiple factors.
+Uses both real-time snapshots (raw_5min_snapshots) and historical archives
+(archive_daily, archive_weekly) for 60+ day correlation.
 """
 
 from typing import Dict, List, Optional, Tuple
@@ -8,14 +10,18 @@ from datetime import datetime, timedelta
 from database.models import (
     DatabaseConnection,
     SnapshotModel,
+    ArchiveModel,
 )
 from config import (
     SCORING_WEIGHTS,
+    COMPONENT_MAX_RAW,
     INSIDER_SCORING,
     FINANCIAL_SCORING,
     FII_SCORING,
     GOVERNANCE_SCORING,
     TIMELINE_WEIGHTS,
+    TIMELINE_THRESHOLDS,
+    SIGNAL_SCORER_PARAMS,
     DATA_WINDOWS,
 )
 import logging
@@ -24,61 +30,126 @@ logger = logging.getLogger(__name__)
 
 
 class SignalScorer:
-    """Calculate signal scores for stocks"""
+    """Calculate signal scores for stocks using real-time + historical data"""
 
     def __init__(self, db: DatabaseConnection):
         self.db = db
         self.snapshot_model = SnapshotModel(db)
+        self.archive_model = ArchiveModel(db)
 
     def calculate_total_score(self, symbol: str) -> Tuple[float, Dict]:
         """
-        Calculate 0-100 score for a stock
+        Calculate 0-100 score for a stock.
+        Combines real-time snapshots with 60-day archive history.
         Returns: (score, score_breakdown)
         """
         try:
-            # Get recent data
+            # Get recent data (real-time from raw_5min_snapshots)
             recent_snapshots = self.snapshot_model.get_recent(symbol, hours=48)
 
             if not recent_snapshots:
                 logger.warning(f"No recent data for {symbol}")
                 return 0, {}
 
-            # Calculate component scores
-            scores = {
-                "insider": self._calculate_insider_score(recent_snapshots),
-                "financial": self._calculate_financial_score(recent_snapshots),
-                "fii": self._calculate_fii_score(recent_snapshots),
-                "governance": self._calculate_governance_score(recent_snapshots),
-                "filing": self._calculate_filing_score(recent_snapshots),
-            }
-
-            # Apply weights and sum
-            total_score = sum(
-                scores[k] * SCORING_WEIGHTS.get(k, 0) / 100
-                for k in scores
+            # Get historical data from archives (60-day lookback)
+            daily_history = self._safe_fetch_archive(
+                self.archive_model.get_daily_history, symbol, days=60
+            )
+            weekly_history = self._safe_fetch_archive(
+                self.archive_model.get_weekly_history, symbol, weeks=12
             )
 
-            # Apply cross-timeline weighting
-            final_score = self._apply_timeline_weighting(total_score, symbol)
+            # Calculate component scores (real-time) — each wrapped so one
+            # failure doesn't zero the entire score.
+            component_methods = {
+                "insider": self._calculate_insider_score,
+                "financial": self._calculate_financial_score,
+                "fii": self._calculate_fii_score,
+                "governance": self._calculate_governance_score,
+                "filing": self._calculate_filing_score,
+            }
+            scores = {}
+            errors = []  # track component failures/warnings for dashboard
+            for name, method in component_methods.items():
+                try:
+                    scores[name] = method(recent_snapshots)
+                    if scores[name] == 0:
+                        errors.append({
+                            "component": name,
+                            "severity": "warning",
+                            "reason": f"No {name} data found in recent snapshots",
+                        })
+                except Exception as e:
+                    logger.warning(f"Component {name} failed for {symbol}: {e}")
+                    scores[name] = 0
+                    errors.append({
+                        "component": name,
+                        "severity": "error",
+                        "reason": str(e),
+                    })
 
+            # Calculate historical adjustment from archive data
+            historical = self._calculate_historical_adjustment(
+                symbol, daily_history, weekly_history
+            )
+            scores["historical"] = historical
+
+            # Normalize each component to 0-100 using its theoretical max,
+            # then apply weights.  Weights are divided by their sum (not
+            # hard-coded 100) so disabling a component (weight=0) auto-
+            # redistributes the freed budget to the remaining components.
+            total_weight = sum(
+                SCORING_WEIGHTS.get(k, 0) for k in scores if k != "historical"
+            ) or 1  # avoid division by zero
+            total_score = 0
+            for k in scores:
+                if k == "historical":
+                    continue
+                raw = scores[k]
+                max_raw = COMPONENT_MAX_RAW.get(k, 100)
+                normalized = min(100, (raw / max_raw) * 100) if max_raw > 0 else 0
+                scores[k] = round(normalized, 2)  # store normalized for breakdown
+                total_score += normalized * SCORING_WEIGHTS.get(k, 0) / total_weight
+
+            # Blend historical adjustment (up to ±N points from config)
+            hist_max = SIGNAL_SCORER_PARAMS["historical_adj_max"]
+            total_score += max(-hist_max, min(hist_max, historical.get("net_adjustment", 0)))
+
+            # Apply cross-timeline weighting
+            final_score = self._apply_timeline_weighting(total_score, symbol, daily_history)
+
+            final_score = max(0, min(100, final_score))
             scores["total"] = round(final_score, 2)
-            logger.info(f"Signal score calculated for {symbol}: {final_score}/100")
+            scores["errors"] = errors
+            scores["snapshot_count"] = len(recent_snapshots)
+            logger.info(f"Signal score calculated for {symbol}: {final_score}/100 "
+                        f"(historical adj: {historical.get('net_adjustment', 0):+.1f})"
+                        f"{f' [{len(errors)} issues]' if errors else ''}")
 
             return final_score, scores
         except Exception as e:
             logger.error(f"Error calculating signal score for {symbol}: {e}")
             return 0, {}
 
+    def _safe_fetch_archive(self, fetch_fn, *args, **kwargs) -> List[Dict]:
+        """Fetch archive data gracefully — returns empty list if table is empty or missing."""
+        try:
+            result = fetch_fn(*args, **kwargs)
+            return result if result else []
+        except Exception as e:
+            logger.debug(f"Archive query returned no data: {e}")
+            return []
+
     def _calculate_insider_score(self, snapshots: List[Dict]) -> float:
-        """Calculate insider trading score (0-100)"""
+        """Calculate insider trading score (0-100) based on count + monetary value."""
         if not snapshots:
             return 0
 
         total_buys = sum(float(s.get("insider_buys") or 0) for s in snapshots)
         total_sells = sum(float(s.get("insider_sells") or 0) for s in snapshots)
 
+        # --- Count-based base score ---
         score = 0
-
         if total_buys == 0:
             score = INSIDER_SCORING["no_activity"]
         elif total_buys == 1:
@@ -93,33 +164,67 @@ class SignalScorer:
         if latest.get("insider_sentiment") == "BULLISH_CEO":
             score += INSIDER_SCORING["ceo_chairman_bonus"]
 
-        # Selling penalty
+        # Selling penalty (count-based)
         if total_sells > total_buys:
             score += INSIDER_SCORING["heavy_selling_penalty"]
+
+        # --- Value-based bonus/penalty ---
+        # Sum buy and sell values across all snapshots
+        # XBRL values from SEBI filings are in rupees — always convert to crores
+        total_buy_value = sum(float(s.get("insider_buy_value") or 0) for s in snapshots)
+        total_sell_value = sum(float(s.get("insider_sell_value") or 0) for s in snapshots)
+
+        buy_value_cr = total_buy_value / 1_00_00_000  # rupees → crores
+        sell_value_cr = total_sell_value / 1_00_00_000
+
+        # Buy value bonus
+        if buy_value_cr >= 500:
+            score += INSIDER_SCORING["value_above_500cr"]
+        elif buy_value_cr >= 100:
+            score += INSIDER_SCORING["value_100_to_500cr"]
+        elif buy_value_cr >= 50:
+            score += INSIDER_SCORING["value_50_to_100cr"]
+        elif buy_value_cr >= 10:
+            score += INSIDER_SCORING["value_10_to_50cr"]
+        elif buy_value_cr >= 1:
+            score += INSIDER_SCORING["value_1_to_10cr"]
+        else:
+            score += INSIDER_SCORING["value_below_1cr"]
+
+        # Net sell value penalty (only if selling > buying by value)
+        net_sell_cr = sell_value_cr - buy_value_cr
+        if net_sell_cr >= 100:
+            score += INSIDER_SCORING["sell_value_above_100cr"]
+        elif net_sell_cr >= 50:
+            score += INSIDER_SCORING["sell_value_50_to_100cr"]
+        elif net_sell_cr >= 10:
+            score += INSIDER_SCORING["sell_value_10_to_50cr"]
 
         return max(0, min(100, score))
 
     def _calculate_financial_score(self, snapshots: List[Dict]) -> float:
-        """Calculate financial metrics score (0-100)"""
+        """Calculate financial metrics score (0-100) using growth rates + absolute magnitude."""
         if not snapshots:
             return 0
 
         latest = snapshots[0]
         score = 0
 
+        # --- Growth-based scoring (existing) ---
         # Profit growth (require at least 3 snapshots for trend)
         if len(snapshots) >= 3:
-            profit_growth = self._calculate_growth(
-                float(latest.get("profit_crores") or 0),
-                float(snapshots[-1].get("profit_crores") or 1),
-            )
+            current_profit = float(latest.get("profit_crores") or 0)
+            prev_profit = float(snapshots[-1].get("profit_crores") or 0)
+            # Only calculate growth when both periods have real non-zero data
+            if current_profit != 0 and prev_profit != 0:
+                profit_growth = self._calculate_growth(current_profit, prev_profit)
 
-            if 5 <= profit_growth < 10:
-                score += FINANCIAL_SCORING["profit_growth_5_10pct"]
-            elif 10 <= profit_growth < 20:
-                score += FINANCIAL_SCORING["profit_growth_10_20pct"]
-            elif profit_growth >= 20:
-                score += FINANCIAL_SCORING["profit_growth_20pct_plus"]
+                if 5 <= profit_growth < 10:
+                    score += FINANCIAL_SCORING["profit_growth_5_10pct"]
+                elif 10 <= profit_growth < 20:
+                    score += FINANCIAL_SCORING["profit_growth_10_20pct"]
+                elif profit_growth >= 20:
+                    score += FINANCIAL_SCORING["profit_growth_20pct_plus"]
 
         # Operating margins
         operating_margin = float(latest.get("operating_margin") or 0)
@@ -128,12 +233,12 @@ class SignalScorer:
 
         # Revenue growth
         if len(snapshots) >= 3:
-            revenue_growth = self._calculate_growth(
-                float(latest.get("revenue_crores") or 0),
-                float(snapshots[-1].get("revenue_crores") or 1),
-            )
-            if revenue_growth >= 15:
-                score += FINANCIAL_SCORING["revenue_growth_15pct_plus"]
+            current_revenue = float(latest.get("revenue_crores") or 0)
+            prev_revenue = float(snapshots[-1].get("revenue_crores") or 0)
+            if current_revenue != 0 and prev_revenue != 0:
+                revenue_growth = self._calculate_growth(current_revenue, prev_revenue)
+                if revenue_growth >= 15:
+                    score += FINANCIAL_SCORING["revenue_growth_15pct_plus"]
 
         # Debt
         debt_to_equity = float(latest.get("debt_to_equity") or 0)
@@ -142,10 +247,36 @@ class SignalScorer:
         elif debt_to_equity and debt_to_equity > 1.5:
             score += FINANCIAL_SCORING["debt_increased_penalty"]
 
+        # --- Absolute magnitude scoring (new) ---
+        profit_cr = float(latest.get("profit_crores") or 0)
+        revenue_cr = float(latest.get("revenue_crores") or 0)
+
+        # Profit magnitude
+        if profit_cr < 0:
+            score += FINANCIAL_SCORING["profit_negative_penalty"]
+        elif profit_cr >= 1000:
+            score += FINANCIAL_SCORING["profit_above_1000cr"]
+        elif profit_cr >= 100:
+            score += FINANCIAL_SCORING["profit_100_to_1000cr"]
+        elif profit_cr >= 10:
+            score += FINANCIAL_SCORING["profit_10_to_100cr"]
+        else:
+            score += FINANCIAL_SCORING["profit_below_10cr"]
+
+        # Revenue magnitude
+        if revenue_cr >= 10000:
+            score += FINANCIAL_SCORING["revenue_above_10000cr"]
+        elif revenue_cr >= 1000:
+            score += FINANCIAL_SCORING["revenue_1000_to_10000cr"]
+        elif revenue_cr >= 100:
+            score += FINANCIAL_SCORING["revenue_100_to_1000cr"]
+        else:
+            score += FINANCIAL_SCORING["revenue_below_100cr"]
+
         return max(0, min(100, score))
 
     def _calculate_fii_score(self, snapshots: List[Dict]) -> float:
-        """Calculate FII scoring (0-100)"""
+        """Calculate FII scoring (0-100) using change direction + absolute holding level."""
         if not snapshots:
             return 0
 
@@ -155,12 +286,14 @@ class SignalScorer:
 
         score = 0
 
-        # FII holding changes
+        # --- Change-based scoring (existing) ---
         fii_current = float(fii_current)
         fii_prev = float(fii_prev)
 
         if fii_current == 0 and fii_prev == 0:
-            score = FII_SCORING["stable_static"]
+            # No FII data / zero holding — give no points; fii_below_5pct
+            # absolute tier will add 0 anyway, so leave score at 0.
+            score = 0
         else:
             fii_change = fii_current - fii_prev
 
@@ -179,10 +312,23 @@ class SignalScorer:
             if fii_prev == 0 and fii_current > 0:
                 score += FII_SCORING["reentry_bonus"]
 
+        # --- Absolute FII holding level (new) ---
+        # Higher FII ownership signals institutional validation
+        if fii_current >= 30:
+            score += FII_SCORING["fii_above_30pct"]
+        elif fii_current >= 20:
+            score += FII_SCORING["fii_20_to_30pct"]
+        elif fii_current >= 10:
+            score += FII_SCORING["fii_10_to_20pct"]
+        elif fii_current >= 5:
+            score += FII_SCORING["fii_5_to_10pct"]
+        else:
+            score += FII_SCORING["fii_below_5pct"]
+
         return max(0, min(100, score))
 
     def _calculate_governance_score(self, snapshots: List[Dict]) -> float:
-        """Calculate governance & BRSR score (0-100)"""
+        """Calculate governance & BRSR score (0-100) with tiered RPT and dividend amounts."""
         if not snapshots:
             return 0
 
@@ -212,15 +358,39 @@ class SignalScorer:
             elif gov_score < 40:
                 score += GOVERNANCE_SCORING.get("governance_low_penalty", -10)
 
-        # Related party transactions
+        # --- Tiered RPT scoring (related_party_transactions in rupees from XBRL) ---
         rpt = latest.get("related_party_transactions") or 0
-        if rpt and float(rpt) < 100000:  # Low RPT
-            score += GOVERNANCE_SCORING["no_related_party_issues_bonus"]
+        if rpt:
+            rpt_val = float(rpt)
+            rpt_cr = rpt_val / 1_00_00_000  # rupees → crores
+            if rpt_cr < 10:
+                score += GOVERNANCE_SCORING["rpt_below_10cr"]
+            elif rpt_cr < 100:
+                score += GOVERNANCE_SCORING["rpt_10_to_100cr"]
+            elif rpt_cr < 500:
+                score += GOVERNANCE_SCORING["rpt_100_to_500cr"]
+            else:
+                score += GOVERNANCE_SCORING["rpt_above_500cr"]
 
         # Regulatory violations
         violations = latest.get("regulatory_violations") or 0
         if violations and int(violations) > 0:
             score += GOVERNANCE_SCORING["regulatory_violations_penalty"]
+
+        # --- Dividend amount scoring ---
+        dividend = latest.get("dividend_announced") or 0
+        if dividend:
+            div_val = float(dividend)
+            if div_val >= 50:
+                score += GOVERNANCE_SCORING["dividend_above_50rs"]
+            elif div_val >= 20:
+                score += GOVERNANCE_SCORING["dividend_20_to_50rs"]
+            elif div_val >= 5:
+                score += GOVERNANCE_SCORING["dividend_5_to_20rs"]
+            elif div_val > 0:
+                score += GOVERNANCE_SCORING["dividend_below_5rs"]
+            else:
+                score += GOVERNANCE_SCORING["no_dividend"]
 
         # Corporate action bonus (order wins, fund raising, etc.)
         corp_action = latest.get("corporate_action") or ""
@@ -246,35 +416,268 @@ class SignalScorer:
         if not filing_scores:
             return 0
 
-        # Weighted average: best filing score (60%) + overall average (40%)
+        # Weighted average: best filing score + overall average (weights from config)
         best_score = max(filing_scores)
         avg_score = sum(filing_scores) / len(filing_scores)
 
-        score = best_score * 0.60 + avg_score * 0.40
+        w_best = SIGNAL_SCORER_PARAMS["filing_blend_best_weight"]
+        w_avg = SIGNAL_SCORER_PARAMS["filing_blend_avg_weight"]
+        score = best_score * w_best + avg_score * w_avg
 
         return max(0, min(100, score))
 
-    def _apply_timeline_weighting(self, base_score: float, symbol: str) -> float:
-        """Apply cross-timeline weighting to score"""
+    def _apply_timeline_weighting(self, base_score: float, symbol: str,
+                                    daily_history: List[Dict] = None) -> float:
+        """Apply cross-timeline weighting using both snapshots and archive data."""
         try:
-            # Get data from different time windows
-            recent_2day = self.snapshot_model.get_recent(symbol, hours=48)
-            recent_7day = self.snapshot_model.get_recent(symbol, hours=168)
-            recent_30day = self.snapshot_model.get_recent(symbol, hours=720)
-
             weighted_score = base_score
 
-            # Apply weights
-            if recent_2day:
-                recent_score = (
-                    sum(s.get("insider_buys", 0) or 0 for s in recent_2day) * 10
-                )  # Bonus for recent activity
-                weighted_score += recent_score * TIMELINE_WEIGHTS["2_day"]
+            # 7-day context from snapshots (still within raw retention window)
+            recent_7day = self.snapshot_model.get_recent(symbol, hours=168)
+            if recent_7day:
+                week_buys = sum(s.get("insider_buys", 0) or 0 for s in recent_7day)
+                if week_buys >= TIMELINE_THRESHOLDS["week_buy_threshold"]:
+                    weighted_score += TIMELINE_THRESHOLDS["week_boost"] * TIMELINE_WEIGHTS["7_day"]
+
+            # 30-day and 60-day context from archive_daily
+            if daily_history:
+                last_30 = [d for d in daily_history
+                           if d.get("date") and (datetime.now().date() -
+                               (d["date"] if hasattr(d["date"], 'year') else datetime.strptime(str(d["date"]), "%Y-%m-%d").date())).days <= 30]
+                last_60 = daily_history  # already filtered to 60 days
+
+                # 30-day insider momentum from archive
+                if last_30:
+                    total_buys_30d = sum(int(d.get("insider_buy_count") or 0) for d in last_30)
+                    total_sells_30d = sum(int(d.get("insider_sell_count") or 0) for d in last_30)
+                    if total_buys_30d > total_sells_30d + TIMELINE_THRESHOLDS["month_net_buy_margin"]:
+                        weighted_score += TIMELINE_THRESHOLDS["month_boost"] * TIMELINE_WEIGHTS["30_day"]
+
+                # 60-day FII trend consistency from archive
+                if len(last_60) >= 10:
+                    fii_changes = [float(d.get("fii_change_daily") or 0) for d in last_60
+                                   if d.get("fii_change_daily") is not None]
+                    if fii_changes:
+                        positive_days = sum(1 for c in fii_changes if c > 0)
+                        if positive_days > len(fii_changes) * TIMELINE_THRESHOLDS["fii_positive_day_ratio"]:
+                            weighted_score += TIMELINE_THRESHOLDS["fii_60day_boost"] * TIMELINE_WEIGHTS.get("90_day", 0.10)
 
             return min(100, weighted_score)
         except Exception as e:
             logger.warning(f"Error applying timeline weighting: {e}")
             return base_score
+
+    # ========================================================================
+    # HISTORICAL ADJUSTMENT (archive_daily + archive_weekly)
+    # ========================================================================
+    def _calculate_historical_adjustment(self, symbol: str,
+                                          daily_history: List[Dict],
+                                          weekly_history: List[Dict]) -> Dict:
+        """
+        Calculate a net score adjustment (-15 to +15) based on 60-day archive trends.
+        Returns dict with component adjustments and net_adjustment.
+        """
+        adj = {
+            "fii_trend_adj": 0.0,
+            "insider_trend_adj": 0.0,
+            "filing_trend_adj": 0.0,
+            "financial_trend_adj": 0.0,
+            "net_adjustment": 0.0,
+            "archive_days_available": len(daily_history),
+            "archive_weeks_available": len(weekly_history),
+        }
+
+        if not daily_history:
+            return adj
+
+        # --- FII trend adjustment (max ±5) ---
+        adj["fii_trend_adj"] = self._fii_trend_adjustment(daily_history)
+
+        # --- Insider trend adjustment (max ±4) ---
+        adj["insider_trend_adj"] = self._insider_trend_adjustment(daily_history)
+
+        # --- Filing quality trend adjustment (max ±3) ---
+        adj["filing_trend_adj"] = self._filing_trend_adjustment(daily_history)
+
+        # --- Financial trend adjustment (max ±3) ---
+        adj["financial_trend_adj"] = self._financial_trend_adjustment(daily_history, weekly_history)
+
+        adj["net_adjustment"] = round(
+            adj["fii_trend_adj"] + adj["insider_trend_adj"]
+            + adj["filing_trend_adj"] + adj["financial_trend_adj"],
+            2
+        )
+        # Clamp to ± historical_adj_max
+        hist_max = SIGNAL_SCORER_PARAMS["historical_adj_max"]
+        adj["net_adjustment"] = max(-hist_max, min(hist_max, adj["net_adjustment"]))
+
+        return adj
+
+    def _fii_trend_adjustment(self, daily_history: List[Dict]) -> float:
+        """
+        FII trend: sustained accumulation over 60 days → positive,
+        sustained exit → negative.  Max ±5.
+        """
+        fii_records = [d for d in daily_history
+                       if d.get("fii_holdings") is not None]
+        if len(fii_records) < 5:
+            return 0.0
+
+        # Compare newest vs oldest FII holdings in the window
+        # daily_history is ordered DESC (newest first)
+        newest_fii = float(fii_records[0].get("fii_holdings") or 0)
+        oldest_fii = float(fii_records[-1].get("fii_holdings") or 0)
+
+        if oldest_fii == 0:
+            return 0.0
+
+        pct_change = ((newest_fii - oldest_fii) / oldest_fii) * 100
+
+        # Count consecutive increasing weeks (streak)
+        fii_changes = [float(d.get("fii_change_daily") or 0) for d in fii_records
+                       if d.get("fii_change_daily") is not None]
+        positive_streak = 0
+        for c in fii_changes:
+            if c > 0:
+                positive_streak += 1
+            else:
+                break
+
+        if pct_change >= 5:
+            return 5.0  # Strong accumulation
+        elif pct_change >= 2:
+            return 3.0
+        elif pct_change >= 0.5 and positive_streak >= 5:
+            return 2.0  # Consistent mild accumulation
+        elif pct_change <= -5:
+            return -5.0  # Heavy exit
+        elif pct_change <= -2:
+            return -3.0
+        return 0.0
+
+    def _insider_trend_adjustment(self, daily_history: List[Dict]) -> float:
+        """
+        Insider trend: sustained buying pattern over 60 days → positive,
+        sustained selling → negative.  Factors in both count and monetary value.
+        Max ±4.
+        """
+        total_buys = sum(int(d.get("insider_buy_count") or 0) for d in daily_history)
+        total_sells = sum(int(d.get("insider_sell_count") or 0) for d in daily_history)
+
+        # Days with any insider buy activity
+        buy_days = sum(1 for d in daily_history if int(d.get("insider_buy_count") or 0) > 0)
+
+        # Aggregate value from archive (already summed per day, in rupees)
+        total_buy_value = sum(float(d.get("insider_buy_value_total") or 0) for d in daily_history)
+        total_sell_value = sum(float(d.get("insider_sell_value_total") or 0) for d in daily_history)
+        buy_val_cr = total_buy_value / 1_00_00_000  # rupees → crores
+        sell_val_cr = total_sell_value / 1_00_00_000
+
+        if total_buys == 0 and total_sells == 0:
+            return 0.0
+
+        net_count = total_buys - total_sells
+        net_value_cr = buy_val_cr - sell_val_cr
+
+        # Score based on count + value together
+        adj = 0.0
+
+        # Count component (max ±2)
+        if net_count >= 5 and buy_days >= 3:
+            adj += 2.0
+        elif net_count >= 3 and buy_days >= 2:
+            adj += 1.5
+        elif net_count >= 1:
+            adj += 0.5
+        elif net_count <= -5:
+            adj -= 2.0
+        elif net_count <= -2:
+            adj -= 1.0
+
+        # Value component (max ±2)
+        if net_value_cr >= 100:
+            adj += 2.0
+        elif net_value_cr >= 50:
+            adj += 1.5
+        elif net_value_cr >= 10:
+            adj += 1.0
+        elif net_value_cr <= -100:
+            adj -= 2.0
+        elif net_value_cr <= -50:
+            adj -= 1.5
+        elif net_value_cr <= -10:
+            adj -= 1.0
+
+        return max(-4.0, min(4.0, adj))
+
+    def _filing_trend_adjustment(self, daily_history: List[Dict]) -> float:
+        """
+        Filing trend: consistently high-quality filings over time → positive.
+        Max ±3.
+        """
+        filing_days = [d for d in daily_history
+                       if d.get("filing_count") and int(d.get("filing_count") or 0) > 0]
+
+        if len(filing_days) < 3:
+            return 0.0
+
+        max_scores = [float(d.get("max_filing_score") or 0) for d in filing_days]
+        avg_max = sum(max_scores) / len(max_scores)
+        hq_threshold = SIGNAL_SCORER_PARAMS["filing_quality_threshold"]
+        high_quality_days = sum(1 for s in max_scores if s >= hq_threshold)
+
+        if avg_max >= 75 and high_quality_days >= 3:
+            return 3.0  # Consistently excellent filings
+        elif avg_max >= 60 and high_quality_days >= 2:
+            return 1.5
+        elif avg_max < 30:
+            return -1.5  # Mostly noise filings
+        return 0.0
+
+    def _financial_trend_adjustment(self, daily_history: List[Dict],
+                                     weekly_history: List[Dict]) -> float:
+        """
+        Financial trend: improving revenue/profit over archive window → positive.
+        Max ±3.
+        """
+        # Use daily records with financial data
+        fin_records = [d for d in daily_history
+                       if d.get("avg_profit") is not None]
+
+        if len(fin_records) < 5:
+            # Fall back to weekly if daily doesn't have enough
+            if weekly_history and len(weekly_history) >= 3:
+                profits = [float(w.get("profit_avg") or 0) for w in weekly_history
+                           if w.get("profit_avg") is not None]
+                if len(profits) >= 3 and profits[0] > 0 and profits[-1] > 0:
+                    growth = ((profits[0] - profits[-1]) / abs(profits[-1])) * 100
+                    if growth >= 15:
+                        return 3.0
+                    elif growth >= 5:
+                        return 1.5
+                    elif growth <= -15:
+                        return -3.0
+            return 0.0
+
+        # Compare recent half vs older half
+        mid = len(fin_records) // 2
+        recent_avg = sum(float(d.get("avg_profit") or 0) for d in fin_records[:mid]) / max(mid, 1)
+        older_avg = sum(float(d.get("avg_profit") or 0) for d in fin_records[mid:]) / max(len(fin_records) - mid, 1)
+
+        if older_avg == 0:
+            return 0.0
+
+        growth = ((recent_avg - older_avg) / abs(older_avg)) * 100
+
+        if growth >= 20:
+            return 3.0
+        elif growth >= 10:
+            return 1.5
+        elif growth <= -20:
+            return -3.0
+        elif growth <= -10:
+            return -1.5
+        return 0.0
 
     @staticmethod
     def _calculate_growth(current: float, previous: float) -> float:
@@ -283,16 +686,185 @@ class SignalScorer:
             return 0
         return ((current - previous) / abs(previous)) * 100
 
+    def generate_reasons(self, symbol: str, breakdown: Dict) -> Dict[str, str]:
+        """
+        Generate human-readable business reason strings for each scoring component.
+        Fetches recent snapshots internally so callers only need symbol + breakdown.
+        Returns dict with keys: insider, financial, fii, governance, filing, historical
+        """
+        reasons: Dict[str, str] = {}
+        try:
+            snapshots = self.snapshot_model.get_recent(symbol, hours=48)
+            if not snapshots:
+                return {k: "No recent data available" for k in
+                        ("insider", "financial", "fii", "governance", "filing", "historical")}
+
+            latest = snapshots[0]
+
+            # ── Insider ──────────────────────────────────────────────────────
+            total_buys = sum(float(s.get("insider_buys") or 0) for s in snapshots)
+            total_sells = sum(float(s.get("insider_sells") or 0) for s in snapshots)
+            buy_val_cr = sum(float(s.get("insider_buy_value") or 0) for s in snapshots) / 1_00_00_000
+            sell_val_cr = sum(float(s.get("insider_sell_value") or 0) for s in snapshots) / 1_00_00_000
+            sentiment = (latest.get("insider_sentiment") or "").upper()
+
+            ins_parts = []
+            if total_buys > 0:
+                v = f" worth \u20b9{buy_val_cr:.1f} Cr" if buy_val_cr >= 0.01 else ""
+                ins_parts.append(f"{int(total_buys)} insider buy{'s' if total_buys > 1 else ''}{v}")
+            if total_sells > 0:
+                v = f" worth \u20b9{sell_val_cr:.1f} Cr" if sell_val_cr >= 0.01 else ""
+                ins_parts.append(f"{int(total_sells)} insider sell{'s' if total_sells > 1 else ''}{v}")
+            if "CEO" in sentiment or "CHAIRMAN" in sentiment:
+                ins_parts.append("CEO / Chairman is buying")
+            if not ins_parts:
+                ins_parts.append("No insider activity found in recent filings")
+            reasons["insider"] = "; ".join(ins_parts)
+
+            # ── Financial ────────────────────────────────────────────────────
+            profit_cr = float(latest.get("profit_crores") or 0)
+            revenue_cr = float(latest.get("revenue_crores") or 0)
+            margin = float(latest.get("operating_margin") or 0)
+            dte = float(latest.get("debt_to_equity") or 0)
+
+            fin_parts = []
+            if profit_cr != 0:
+                fin_parts.append(f"Net profit \u20b9{profit_cr:.0f} Cr")
+            if revenue_cr != 0:
+                fin_parts.append(f"Revenue \u20b9{revenue_cr:.0f} Cr")
+            if margin > 0:
+                fin_parts.append(f"Operating margin {margin:.1f}%")
+            if dte > 0:
+                fin_parts.append(f"Debt/Equity ratio {dte:.2f}")
+            if len(snapshots) >= 3:
+                prev_profit = float(snapshots[-1].get("profit_crores") or 0)
+                if profit_cr != 0 and prev_profit != 0:
+                    growth = ((profit_cr - prev_profit) / abs(prev_profit)) * 100
+                    arrow = "\u25b2" if growth >= 0 else "\u25bc"
+                    fin_parts.append(f"Profit {arrow}{abs(growth):.0f}% vs prior period")
+            if not fin_parts:
+                fin_parts.append("No financial data in recent snapshots")
+            reasons["financial"] = "; ".join(fin_parts)
+
+            # ── FII ──────────────────────────────────────────────────────────
+            fii_curr = float(latest.get("fii_holding_percent") or 0)
+            fii_prev = float(snapshots[-1].get("fii_holding_percent") or 0) if len(snapshots) > 1 else fii_curr
+            fii_change = fii_curr - fii_prev
+
+            fii_parts = []
+            if fii_curr > 0:
+                fii_parts.append(f"FII holds {fii_curr:.1f}% of shares")
+            if abs(fii_change) >= 0.01:
+                direction = "\u25b2 increased" if fii_change > 0 else "\u25bc decreased"
+                fii_parts.append(f"Holding {direction} by {abs(fii_change):.2f}% in recent window")
+            if fii_prev == 0 and fii_curr > 0:
+                fii_parts.append("FII re-entry detected (was 0%)")
+            if fii_curr == 0 and fii_prev == 0:
+                fii_parts.append("No FII holding data available")
+            reasons["fii"] = "; ".join(fii_parts) if fii_parts else "No FII data"
+
+            # ── Governance ───────────────────────────────────────────────────
+            brsr = float(latest.get("brsr_score") or 0)
+            div = float(latest.get("dividend_announced") or 0)
+            rpt_cr = float(latest.get("related_party_transactions") or 0) / 1_00_00_000
+            violations = int(latest.get("regulatory_violations") or 0)
+            corp_action = (latest.get("corporate_action") or "").strip()
+
+            gov_parts = []
+            if brsr > 0:
+                gov_parts.append(f"BRSR sustainability score {brsr:.0f}/100")
+            if div > 0:
+                gov_parts.append(f"Dividend \u20b9{div:.0f}/share announced")
+            if rpt_cr >= 0.1:
+                gov_parts.append(f"Related-party transactions \u20b9{rpt_cr:.0f} Cr")
+            if violations > 0:
+                gov_parts.append(f"{violations} regulatory violation(s) on record")
+            if corp_action:
+                gov_parts.append(f"Corporate action: {corp_action[:80]}")
+            if not gov_parts:
+                gov_parts.append("No governance data available")
+            reasons["governance"] = "; ".join(gov_parts)
+
+            # ── Filing ───────────────────────────────────────────────────────
+            filing_scores_list = [
+                float(s["filing_score"])
+                for s in snapshots
+                if s.get("filing_score") and float(s["filing_score"]) > 0
+            ]
+            if filing_scores_list:
+                best = max(filing_scores_list)
+                avg = sum(filing_scores_list) / len(filing_scores_list)
+                n = len(filing_scores_list)
+                reasons["filing"] = (
+                    f"{n} scored filing{'s' if n > 1 else ''}; "
+                    f"Best score {best:.0f}/100, Average {avg:.0f}/100"
+                )
+            else:
+                reasons["filing"] = "No significant filings scored in recent data"
+
+            # ── Historical ───────────────────────────────────────────────────
+            historical = breakdown.get("historical", {})
+            days = historical.get("archive_days_available", 0)
+            if days > 0:
+                fii_adj = historical.get("fii_trend_adj", 0)
+                ins_adj = historical.get("insider_trend_adj", 0)
+                fil_adj = historical.get("filing_trend_adj", 0)
+                fin_adj = historical.get("financial_trend_adj", 0)
+                net_adj = historical.get("net_adjustment", 0)
+                hist_parts = [f"Based on {days}-day archive"]
+                if fii_adj > 0:
+                    hist_parts.append(f"FII accumulating over 60d ({fii_adj:+.1f} pts)")
+                elif fii_adj < 0:
+                    hist_parts.append(f"FII exiting over 60d ({fii_adj:+.1f} pts)")
+                if ins_adj > 0:
+                    hist_parts.append(f"Sustained insider buying ({ins_adj:+.1f} pts)")
+                elif ins_adj < 0:
+                    hist_parts.append(f"Sustained insider selling ({ins_adj:+.1f} pts)")
+                if fil_adj > 0:
+                    hist_parts.append(f"Consistently strong filings ({fil_adj:+.1f} pts)")
+                elif fil_adj < 0:
+                    hist_parts.append(f"Mostly low-quality filings ({fil_adj:+.1f} pts)")
+                if fin_adj > 0:
+                    hist_parts.append(f"Improving financial trend ({fin_adj:+.1f} pts)")
+                elif fin_adj < 0:
+                    hist_parts.append(f"Declining financial trend ({fin_adj:+.1f} pts)")
+                hist_parts.append(f"Net historical adjustment: {net_adj:+.1f} pts")
+                reasons["historical"] = "; ".join(hist_parts)
+            else:
+                reasons["historical"] = (
+                    "No archive data yet — score based on real-time snapshots only"
+                )
+
+        except Exception as e:
+            logger.warning(f"generate_reasons failed for {symbol}: {e}")
+            for k in ("insider", "financial", "fii", "governance", "filing", "historical"):
+                reasons.setdefault(k, "Error generating explanation")
+
+        return reasons
+
 
 class SignalClassifier:
     """Classify signals into BUY, SELL, HOLD"""
 
     @staticmethod
-    def classify_signal(score: float, signal_thresholds: Dict) -> Tuple[str, str]:
+    def classify_signal(score: float, signal_thresholds: Dict, breakdown: Dict = None) -> Tuple[str, str]:
         """
         Classify score into signal type
         Returns: (signal_type, description)
+        
+        If no data is available (zero score with no snapshots), returns NO_DATA
+        instead of incorrectly classifying as SELL.
         """
+        # Check if this is a "no data" situation
+        if breakdown is None:
+            breakdown = {}
+        
+        snapshot_count = breakdown.get("snapshot_count", 0)
+        has_no_data = score == 0 and snapshot_count == 0
+        
+        if has_no_data:
+            return "NO_DATA", "Insufficient data - no recent activity"
+        
         if score > signal_thresholds.get("strong_signal", 85):
             return "BUY_STRONG", "Strong buy signal"
         elif score > signal_thresholds.get("buy_signal", 75):
@@ -310,7 +882,7 @@ class SignalExplainer:
 
     @staticmethod
     def explain_signal(symbol: str, score: float, scores_breakdown: Dict) -> str:
-        """Generate explanation for signal"""
+        """Generate explanation for signal including historical context"""
         explanation = f"Stock: {symbol} (Score: {score:.0f}/100)\n\n"
 
         explanation += "Signal Components:\n"
@@ -318,6 +890,20 @@ class SignalExplainer:
         explanation += f"  • Financial Metrics: {scores_breakdown.get('financial', 0):.0f}/100\n"
         explanation += f"  • FII Activity: {scores_breakdown.get('fii', 0):.0f}/100\n"
         explanation += f"  • Governance: {scores_breakdown.get('governance', 0):.0f}/100\n"
+
+        # Historical context
+        historical = scores_breakdown.get("historical", {})
+        if historical and historical.get("archive_days_available", 0) > 0:
+            net_adj = historical.get("net_adjustment", 0)
+            explanation += f"\nHistorical Adjustment: {net_adj:+.1f} pts ({historical['archive_days_available']}d archive)\n"
+            if historical.get("fii_trend_adj", 0) != 0:
+                explanation += f"  • FII 60d trend: {historical['fii_trend_adj']:+.1f}\n"
+            if historical.get("insider_trend_adj", 0) != 0:
+                explanation += f"  • Insider 60d trend: {historical['insider_trend_adj']:+.1f}\n"
+            if historical.get("filing_trend_adj", 0) != 0:
+                explanation += f"  • Filing quality trend: {historical['filing_trend_adj']:+.1f}\n"
+            if historical.get("financial_trend_adj", 0) != 0:
+                explanation += f"  • Financial trend: {historical['financial_trend_adj']:+.1f}\n"
 
         # Add interpretation
         explanation += "\nInterpretation:\n"
@@ -329,5 +915,9 @@ class SignalExplainer:
             explanation += "  [+] FII showing interest\n"
         if scores_breakdown.get("governance", 0) > 50:
             explanation += "  [+] Good governance score\n"
+        if historical.get("net_adjustment", 0) >= 5:
+            explanation += "  [+] Strong 60-day historical trend support\n"
+        elif historical.get("net_adjustment", 0) <= -5:
+            explanation += "  [-] Weak 60-day historical trend\n"
 
         return explanation

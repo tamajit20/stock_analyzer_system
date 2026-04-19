@@ -45,7 +45,8 @@ class RSSParser:
             entries = []
 
             # Try different RSS formats
-            if root.tag.endswith("rdf:RDF"):
+            # Note: ElementTree expands namespaces, so rdf:RDF becomes {http://...}RDF
+            if root.tag.endswith("}RDF") or root.tag == "RDF":
                 entries = self._parse_rdf_feed(root)
             elif root.tag.endswith("rss"):
                 entries = self._parse_rss_feed(root)
@@ -129,12 +130,27 @@ class RSSParser:
 
             pub_date = self._parse_date(pub_date_str) if pub_date_str else datetime.now()
 
-            # Try symbol extraction: name-based first, then BSE scripcode
-            symbol = self._extract_symbol(title)
-            if not symbol and scripcode:
-                lookup = _get_lookup()
-                if lookup:
-                    symbol = lookup.lookup_by_scripcode(scripcode)
+            # Try symbol extraction in order of reliability:
+            # 1. BSE scripcode tag (most reliable for BSE feeds that include it)
+            # 2. Numeric code in title: "Company Name (502761)" — present in all BSE feeds
+            # 3. NSE URL-embedded symbol (reliable for NSE annual report feeds)
+            # 4. Name-based lookup (fallback)
+            symbol = None
+            lookup = _get_lookup()
+            if scripcode and lookup:
+                symbol = lookup.lookup_by_scripcode(scripcode)
+            if not symbol:
+                # Many BSE feeds omit <scripcode> but include it in title: "Name (NUMERIC)"
+                code_in_title = re.search(r'\((\d{5,9})\)', title)
+                if code_in_title and lookup:
+                    symbol = lookup.lookup_by_scripcode(code_in_title.group(1))
+            if not symbol and link:
+                # NSE annual report URLs embed the symbol: .../AR_29247_RAIN_2025... or .../SME_AR_29247_SYMBOL_2025...
+                url_match = re.search(r'/(?:SME_)?AR_\d+_([A-Z0-9]+)_', link)
+                if url_match:
+                    symbol = url_match.group(1)
+            if not symbol:
+                symbol = self._extract_symbol(title)
 
             return {
                 "title": title,
@@ -185,13 +201,15 @@ class RSSParser:
             if symbol:
                 return symbol
 
-        # 2. Fallback: regex patterns for [SYMBOL], (SYMBOL), or leading caps
+        # 2. Fallback: regex patterns for [SYMBOL] or (SYMBOL)
+        # Exclude known exchange/market abbreviations that are not ticker symbols
+        _NOT_SYMBOLS = {"BSE", "NSE", "MCX", "NCDEX", "NFO", "CDS", "ETF", "SME", "IPO"}
         patterns = [r"\[([A-Z]{2,15})\]", r"\(([A-Z]{2,15})\)"]
         for pattern in patterns:
             match = re.search(pattern, text)
             if match:
                 symbol = match.group(1).strip()
-                if 2 <= len(symbol) <= 15:
+                if 2 <= len(symbol) <= 15 and symbol not in _NOT_SYMBOLS:
                     return symbol
 
         return None

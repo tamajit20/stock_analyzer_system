@@ -1,3 +1,9 @@
+# ============================================================================
+# PARSER ENGINE CONFIGURATION
+# ============================================================================
+# Set to 'legacy' for current hardcoded logic, 'modular' for new plugin/registry-based parser
+PARSER_ENGINE = 'modular'  # Options: 'legacy', 'modular'
+
 """
 Stock Analyzer System - Central Configuration File
 All system settings, paths, thresholds, and credentials
@@ -23,26 +29,34 @@ ARCHIVE_DIR.mkdir(exist_ok=True)
 # DATA SOURCE CONFIGURATION
 # ============================================================================
 # All folders to sync from
-DATA_SOURCE_ROOT = Path("d:/Share/StockAnalyzer/Files")
+# Override via DATA_SOURCE_ROOT env var (used in Docker: /data/files)
+import os as _os
+DATA_SOURCE_ROOT = Path(_os.environ.get("DATA_SOURCE_ROOT", "d:/Share/StockAnalyzer/Files"))
+
+# Writable directory for downloaded RSS feeds.
+# Local: defaults to DATA_SOURCE_ROOT/RSSFeeds (same as before).
+# Docker: set RSS_FEEDS_DIR=/app/rss_feeds to write inside the container
+#         (avoids the read-only volume mount error).
+RSS_FEEDS_DIR = Path(_os.environ.get("RSS_FEEDS_DIR", str(DATA_SOURCE_ROOT / "RSSFeeds")))
 
 SYNC_FOLDERS = [
     {
         "name": "NSE_RSS_Feeds",
-        "path": DATA_SOURCE_ROOT / "RSSFeeds" / "NSE",
+        "path": RSS_FEEDS_DIR / "NSE",
         "pattern": "*.xml",
         "type": "RSS",
         "enabled": True,
     },
     {
         "name": "BSE_RSS_Feeds",
-        "path": DATA_SOURCE_ROOT / "RSSFeeds" / "BSE",
+        "path": RSS_FEEDS_DIR / "BSE",
         "pattern": "*.xml",
         "type": "RSS",
         "enabled": True,
     },
     {
         "name": "PIB_RSS_Feeds",
-        "path": DATA_SOURCE_ROOT / "RSSFeeds" / "PIB",
+        "path": RSS_FEEDS_DIR / "PIB",
         "pattern": "*.xml",
         "type": "RSS",
         "enabled": True,
@@ -339,11 +353,21 @@ SIGNAL_THRESHOLDS = {
 }
 
 SCORING_WEIGHTS = {
-    "insider": 30,  # Insider trading activity weight
+    "insider": 25,  # Insider trading activity weight (strongest short-term predictor)
     "financial": 25,  # Financial results weight
-    "fii": 25,  # FII/Foreign investor activity weight
-    "governance": 20,  # Governance/BRSR score weight
-    "filing": 25,  # Filing classification score weight
+    "fii": 20,  # FII/Foreign investor activity weight (confirmatory)
+    "governance": 15,  # Governance/BRSR score weight (slow-moving)
+    "filing": 15,  # Filing classification score weight (event-driven)
+}
+
+# Theoretical max raw score each component can achieve.
+# Used to normalize raw scores to 0-100 before applying weights.
+COMPONENT_MAX_RAW = {
+    "insider": 70,      # multiple_buys(15) + different_designations(25) + ceo_bonus(10) + value_above_500cr(35) → 70 (best realistic path)
+    "financial": 60,    # growth(15+5+10) + debt(5) + profit_mag(15) + revenue_mag(10) = 60
+    "fii": 45,          # change(20) + reentry(10) + absolute(15) = 45
+    "governance": 44,   # brsr(12) + gov(10) + rpt(5) + dividend(12) + corp_action(5) = 44
+    "filing": 100,      # filing_scorer already outputs 0-100, no rescaling needed
 }
 
 # Insider scoring details
@@ -354,6 +378,18 @@ INSIDER_SCORING = {
     "different_designations": 25,
     "ceo_chairman_bonus": 10,
     "heavy_selling_penalty": -15,
+    # Value-based scoring (trade value in crores)
+    # Applied as bonus ON TOP of count-based score
+    "value_below_1cr": 0,         # < 1 Cr — trivial / routine ESOP
+    "value_1_to_10cr": 5,         # 1–10 Cr — meaningful for small-caps
+    "value_10_to_50cr": 12,       # 10–50 Cr — significant for mid-caps
+    "value_50_to_100cr": 20,      # 50–100 Cr — serious conviction
+    "value_100_to_500cr": 28,     # 100–500 Cr — major promoter bet
+    "value_above_500cr": 35,      # > 500 Cr — massive conviction, rare
+    # Net sell value penalty (when sell value > buy value)
+    "sell_value_10_to_50cr": -8,
+    "sell_value_50_to_100cr": -15,
+    "sell_value_above_100cr": -25,
 }
 
 # Financial scoring details
@@ -365,6 +401,17 @@ FINANCIAL_SCORING = {
     "revenue_growth_15pct_plus": 10,
     "debt_reduced_bonus": 5,
     "debt_increased_penalty": -10,
+    # Absolute profit magnitude tiers (in crores)
+    "profit_above_1000cr": 15,       # > 1000 Cr — large-cap quality
+    "profit_100_to_1000cr": 10,      # 100–1000 Cr — solid mid-cap
+    "profit_10_to_100cr": 5,         # 10–100 Cr — small-cap with real profits
+    "profit_below_10cr": 0,          # < 10 Cr — micro-cap / early stage
+    "profit_negative_penalty": -10,  # Net loss
+    # Absolute revenue magnitude tiers (in crores)
+    "revenue_above_10000cr": 10,     # > 10,000 Cr — established business
+    "revenue_1000_to_10000cr": 7,    # 1000–10,000 Cr — solid scale
+    "revenue_100_to_1000cr": 4,      # 100–1000 Cr — growing
+    "revenue_below_100cr": 0,        # < 100 Cr — early stage
 }
 
 # FII scoring details
@@ -375,6 +422,12 @@ FII_SCORING = {
     "increase_2pct_plus": 20,
     "reentry_bonus": 10,
     "heavy_exit_penalty": -15,
+    # Absolute FII holding level (indicates institutional confidence)
+    "fii_above_30pct": 15,           # > 30% — deep institutional ownership
+    "fii_20_to_30pct": 10,           # 20-30% — strong FII presence
+    "fii_10_to_20pct": 6,            # 10-20% — moderate FII interest
+    "fii_5_to_10pct": 3,             # 5-10% — some FII presence
+    "fii_below_5pct": 0,             # < 5% — negligible FII presence
 }
 
 # Governance scoring details
@@ -388,6 +441,17 @@ GOVERNANCE_SCORING = {
     "no_related_party_issues_bonus": 5,
     "regulatory_violations_penalty": -20,
     "positive_corporate_action_bonus": 5,  # Order wins, fund raising
+    # Tiered RPT scoring (related_party_transactions in rupees from XBRL)
+    "rpt_below_10cr": 5,              # < 10 Cr — minimal, positive signal
+    "rpt_10_to_100cr": 0,             # 10–100 Cr — normal range, neutral
+    "rpt_100_to_500cr": -5,           # 100–500 Cr — elevated, mild concern
+    "rpt_above_500cr": -6,            # > 500 Cr — elevated, but normal for conglomerates
+    # Dividend amount tiers (dividend_announced per share in rupees)
+    "dividend_above_50rs": 12,        # > ₹50/share — very generous
+    "dividend_20_to_50rs": 8,         # ₹20–50/share — strong
+    "dividend_5_to_20rs": 5,          # ₹5–20/share — decent
+    "dividend_below_5rs": 2,          # < ₹5/share — token
+    "no_dividend": 0,
 }
 
 # Cross-timeline correlation weights
@@ -396,6 +460,198 @@ TIMELINE_WEIGHTS = {
     "7_day": 0.30,  # Confirmed trend - 30% weight
     "30_day": 0.20,  # Medium validation - 20% weight
     "90_day": 0.10,  # Context - 10% weight
+}
+
+# Signal scorer — timeline weighting thresholds (used in _apply_timeline_weighting)
+TIMELINE_THRESHOLDS = {
+    "recent_insider_multiplier": 10,    # insider_buys * N for 2-day score
+    "week_buy_threshold": 3,            # min buys in 7 days to trigger boost
+    "week_boost": 5,                    # points added for 7-day signal
+    "month_net_buy_margin": 2,          # buys must exceed sells by this much
+    "month_boost": 5,                   # points added for 30-day momentum
+    "fii_positive_day_ratio": 0.6,      # 60% positive days = FII consistency
+    "fii_60day_boost": 5,               # points added for consistent FII inflow
+}
+
+# Signal scorer — filing blend & historical adjustment limits
+SIGNAL_SCORER_PARAMS = {
+    "filing_blend_best_weight": 0.60,   # weight of best filing in blend
+    "filing_blend_avg_weight": 0.40,    # weight of average filing in blend
+    "historical_adj_max": 15,           # max absolute historical adjustment (±)
+    "fii_trend_max": 5,                 # max ±5 for FII trend
+    "insider_trend_max": 4,             # max ±4 for insider trend
+    "filing_trend_max": 3,              # max ±3 for filing trend
+    "financial_trend_max": 3,           # max ±3 for financial trend
+    "filing_quality_threshold": 70,     # score >= this = "high quality" filing day
+}
+
+# ============================================================================
+# FILING SCORER CONFIGURATION
+# ============================================================================
+
+# Filing classification rules: (category, score, keywords_in_description, keywords_in_link)
+# Scores: 80-100 Very High | 60-79 High | 40-59 Medium | 20-39 Low | 0-19 Noise
+FILING_RULES_CONFIG = [
+    # Very High Value (80-100)
+    ("Insider Trading - Buy", 95, ["insider buy"], []),
+    ("Buyback", 85, ["buy-back", "buyback", "purpose:buy back"], []),
+    ("Stock Split/Bonus", 85, ["face value split", "sub-division", "purpose:bonus"], []),
+    ("IPO Filing", 80, ["filled adv for its ipo", "filled prosp for its ipo", "ipo"], []),
+    # High Value (60-79)
+    ("Financial Results", 75, ["period end date", "quarter ending", "financial result", "period ended"], ["financialresult"]),
+    ("Order Win", 75, ["order worth", "bagging/receiving order", "intimation of receipt of order"], []),
+    ("Promoter Pledge - Release", 70, ["release of pledge", "pledge released", "pledge revoked"], []),
+    ("Dividend", 70, ["dividend", "purpose:dividend"], []),
+    ("Shareholding Change", 65, ["financial year", "submission type"], ["shareholding"]),
+    # Negative signals
+    ("Insider Trading - Sell", 15, ["insider sell"], []),
+    # Catch-all for InsiderTrading feed entries (direction resolved via XBRL content)
+    # BSE: link contains 'insider_trading'; description has 'type of security : equity'
+    # NSE: link contains 'insider_trading'
+    ("Insider Trading", 50, ["type of security : equity"], ["insider_trading"]),
+    ("Promoter Pledge", 30, ["encumbered", "promoter pledge", "name of promoter", "name of the promoter"], []),
+    # Medium Value (40-59)
+    ("Board Meeting", 55, ["board meeting", "meeting date"], ["boardmeeting", "pibm"]),
+    ("Credit Rating", 55, ["credit rating"], []),
+    ("Analyst/Investor Meet", 50, ["analyst", "investor", "conference call", "earnings conference", "schedule of meet"], []),
+    ("Annual Report", 50, ["as on date"], ["annual_report"]),
+    ("Rumour Verification", 50, ["rumour verification"], []),
+    ("Product Recall", 50, ["product recall"], []),
+    # Low-Medium Value (30-49)
+    ("Director Change", 40, ["director", "retirement of director", "appointment", "resignation"], []),
+    ("Subsidiary Update", 35, ["subsidiary", "dissolution", "wholly owned"], []),
+    ("Corporate Governance", 35, ["corporate governance"], ["corporate_governance"]),
+    ("Voting Results", 35, ["voting", "postal ballot", "resolution"], ["voting"]),
+    ("New Store/Expansion", 35, ["opening of a new", "expansion", "new retail"], []),
+    ("Land/Property", 35, ["sale of land", "completion of sale"], []),
+    ("Newspaper Publication", 30, ["newspaper", "publication", "public announcement", "corrigendum"], []),
+    # Low Value (10-29)
+    ("Regulatory Certificate", 20, ["reg.", "certificate", "reg 74"], []),
+    ("Debt Interest Payment", 15, ["payment of interest", "debt/others"], []),
+    ("Debt Instrument Disclosure", 15, ["cp-ni-disclosure", "disclosure document"], []),
+    ("General Update", 15, ["as per attachment", "corporate announcement", "general update"], []),
+    ("Type of Security", 15, ["type of security"], []),
+    ("BRSR/Sustainability", 15, ["original submission date"], ["brsr"]),
+]
+
+# SAST value tiers (score for buy-side SAST by transaction value in crores)
+SAST_VALUE_TIERS = {
+    "above_1000cr": 95,
+    "100_to_1000cr": 88,
+    "10_to_100cr": 80,
+    "default": 80,
+    "disposal": 15,
+}
+
+# Board meeting agenda boost values
+BOARD_MEETING_BOOSTS = {
+    "fund raising": 10, "buyback": 15, "buy-back": 15, "buy back": 15,
+    "dividend": 10, "bonus": 10, "split": 10, "preferential issue": 10,
+    "financial result": 5, "acquisition": 10, "merger": 10,
+    "rights issue": 10, "qip": 10,
+}
+BOARD_MEETING_KEY_AGENDA_CAP = 80
+BOARD_MEETING_STANDARD_CAP = 65
+
+# Buyback score tiers
+BUYBACK_SCORES = {
+    "active_large": 95,     # Active + ≥1000 Cr
+    "active_mid": 92,       # Active + ≥100 Cr
+    "active_default": 90,   # Active, size unknown
+    "passive_large": 90,    # Not active + ≥1000 Cr
+    "passive_mid": 87,      # Not active + ≥100 Cr
+}
+
+# Order win score tiers (by value in crores)
+ORDER_WIN_SCORES = {
+    "above_1000cr": 95,
+    "100_to_1000cr": 90,
+    "10_to_100cr": 80,
+    "1_to_10cr": 70,
+    "below_1cr": 65,
+}
+
+# Promoter pledge severity tiers (by percentage pledged)
+PLEDGE_SCORES = {
+    "release_major": 80,     # Release ≥20%
+    "release_standard": 72,  # Release ≥5%
+    "release_default": 70,   # Release, % unknown
+    "ndu": 40,               # Non-disposal undertaking
+    "creation_very_high": 12,   # >50% pledged
+    "creation_high": 18,        # >20% pledged
+    "creation_moderate": 25,    # >5% pledged
+    "creation_default": 25,     # Created, % unknown
+}
+
+# Dividend per-share bonus tiers
+DIVIDEND_SCORES = {
+    "per_share_above_50": 12,
+    "per_share_20_to_50": 8,
+    "per_share_5_to_20": 4,
+    "special_base": 78,
+    "interim_base": 72,
+    "final_base": 72,
+    "cap": 95,
+}
+
+# Credit rating sub-scores
+CREDIT_RATING_SCORES = {
+    "upgrade": 80,
+    "downgrade": 25,
+    "default": 15,
+    "negative_outlook": 40,
+    "positive_outlook": 70,
+    "under_watch": 50,
+    "reaffirmed": 58,
+    "withdrawn": 35,
+}
+
+# Financial results content analysis scores
+FINANCIAL_RESULTS_SCORES = {
+    "profit_growth": 85,
+    "loss_decline": 55,
+}
+
+# Director change sub-scores
+DIRECTOR_CHANGE_SCORES = {
+    "open_offer": 60,
+    "key_resignation": 50,
+    "resignation": 42,
+    "appointment": 42,
+}
+
+# Rumour verification sub-scores
+RUMOUR_SCORES = {
+    "denied": 45,
+    "confirmed": 60,
+}
+
+# Unclassified / fallback scores
+FALLBACK_SCORES = {
+    "other_corporate": 25,
+    "unclassified": 10,
+}
+
+# Time decay tiers (age_days → multiplier)
+TIME_DECAY_TIERS = [
+    (90, 1.0),      # 0-3 months: full value
+    (180, 0.75),    # 3-6 months
+    (365, 0.5),     # 6-12 months
+    (730, 0.25),    # 1-2 years
+]
+TIME_DECAY_FLOOR = 0.05         # 2+ years
+TIME_DECAY_UNKNOWN = 0.5        # unknown date
+
+# Stock rating formula weights
+RATING_FORMULA = {
+    "top_n": 5,
+    "weights": [3, 2.5, 2, 1.5, 1],
+    "high_value_threshold": 60,
+    "diversity_bonus_per_category": 3,
+    "diversity_bonus_max": 15,
+    "volume_bonus_per_filing": 0.5,
+    "volume_bonus_max": 10,
+    "recent_decay_threshold": 0.5,     # decay >= this counts as "recent"
 }
 
 # ============================================================================
@@ -466,6 +722,19 @@ TEST_MODE = {
 }
 
 # ============================================================================
+# DOWNLOAD RETRY SETTINGS
+# ============================================================================
+DOWNLOAD_RETRY = {
+    "max_retries": 3,          # Total attempts = 1 + max_retries
+    "backoff_base": 1.0,       # Base delay in seconds
+    "backoff_factor": 2.0,     # Exponential multiplier (1s, 2s, 4s)
+    "backoff_max": 10.0,       # Cap on delay between retries
+    "retry_on_status": [400, 404, 429, 500, 502, 503, 504],  # HTTP status codes to retry (now includes 400, 404)
+    "rss_timeout": 30,         # Timeout for RSS feed downloads
+    "filing_timeout": 20,      # Timeout for filing/XBRL downloads
+}
+
+# ============================================================================
 # PROCESSING LIMITS & SAFETY
 # ============================================================================
 PROCESSING_LIMITS = {
@@ -481,8 +750,11 @@ PROCESSING_LIMITS = {
 # ============================================================================
 DATABASE_CONFIG = {
     # SQL Server settings
-    "server": r"TAMAJITLAPTOP\SQLEXPRESS",
-    "database": "StockAnalyzerDB",
+    # All values can be overridden via environment variables (used in Docker)
+    "server":   _os.environ.get("DB_SERVER",   r"TAMAJITLAPTOP\SQLEXPRESS"),
+    "database": _os.environ.get("DB_NAME",     "StockAnalyzerDB"),
+    "username": _os.environ.get("DB_USER",     ""),   # blank = Windows auth
+    "password": _os.environ.get("DB_PASSWORD", ""),
     "connection_timeout": 30,
     # Legacy SQLite settings (kept for reference)
     "pragma_journal_mode": "WAL",
@@ -509,7 +781,15 @@ def validate_config() -> bool:
             print(f"WARNING: Data source root not found: {DATA_SOURCE_ROOT}")
             return False
 
-        # Check at least one sync folder exists
+        # Auto-create RSS feed dirs (needed in Docker where they start empty)
+        for f in SYNC_FOLDERS:
+            p = Path(f["path"])
+            try:
+                p.mkdir(parents=True, exist_ok=True)
+            except OSError:
+                pass  # read-only mount — that's fine, just skip
+
+        # Check at least one sync folder exists (after attempted creation)
         existing_folders = [f for f in SYNC_FOLDERS if Path(f["path"]).exists()]
         if not existing_folders:
             print("WARNING: No sync folders found. Check SYNC_FOLDERS paths.")

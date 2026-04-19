@@ -1,20 +1,14 @@
 -- ============================================================================
 -- SQL SERVER SCHEMA - Stock Analyzer System
--- Database: StockAnalyzerDB
 -- Server: TAMAJITLAPTOP\SQLEXPRESS
+--
+-- This file is DB-agnostic. Connect to the target database before running:
+--   Local/test : sqlcmd -S "...\SQLEXPRESS" -E -d StockAnalyzerDB    -i sqlserver_schema.sql
+--   Docker/prod: sqlcmd -S "...\SQLEXPRESS" -E -d StockAnalyzerDBProd -i sqlserver_schema.sql
+--
+-- To create the database first:
+--   sqlcmd -S "...\SQLEXPRESS" -E -Q "CREATE DATABASE StockAnalyzerDBProd;"
 -- ============================================================================
-
--- USE master;
--- DROP DATABASE IF EXISTS StockAnalyzerDB;
-
--- ============================================================================
--- CREATE DATABASE
--- ============================================================================
-CREATE DATABASE StockAnalyzerDB;
-GO
-
-USE StockAnalyzerDB;
-GO
 
 -- ============================================================================
 -- FILE MANIFEST TABLE
@@ -92,6 +86,8 @@ CREATE TABLE raw_5min_snapshots (
     insider_sells INT DEFAULT 0,
     insider_buy_quantity DECIMAL(15,2) DEFAULT 0,
     insider_sell_quantity DECIMAL(15,2) DEFAULT 0,
+    insider_buy_value DECIMAL(18,2) DEFAULT 0,
+    insider_sell_value DECIMAL(18,2) DEFAULT 0,
     insider_sentiment NVARCHAR(50),
     
     -- Corporate actions
@@ -105,9 +101,19 @@ CREATE TABLE raw_5min_snapshots (
     related_party_transactions DECIMAL(15,2),
     regulatory_violations INT DEFAULT 0,
     
+    -- Filing / RSS entry fields
+    title NVARCHAR(MAX),
+    link NVARCHAR(500),
+    description NVARCHAR(MAX),
+    filing_category NVARCHAR(100),
+    filing_score DECIMAL(5,2),
+    filing_content NVARCHAR(MAX),
+
     -- Metadata
     data_source NVARCHAR(100),             -- 'NSE' or 'BSE'
     source_file NVARCHAR(200),             -- RSS filename e.g. 'insider_trading.xml'
+    insider_buy_value DECIMAL(18,2) DEFAULT 0,
+    insider_sell_value DECIMAL(18,2) DEFAULT 0,
     created_at DATETIME2 DEFAULT SYSDATETIME(),
     
     FOREIGN KEY (symbol) REFERENCES company_master(symbol)
@@ -159,6 +165,8 @@ CREATE TABLE archive_daily (
     insider_activity INT,
     insider_buy_count INT,
     insider_sell_count INT,
+    insider_buy_value_total DECIMAL(18,2) DEFAULT 0,
+    insider_sell_value_total DECIMAL(18,2) DEFAULT 0,
     fii_holdings DECIMAL(5,2),
     fii_change_daily DECIMAL(5,2),
     
@@ -421,6 +429,58 @@ CREATE TABLE system_log (
 CREATE INDEX idx_syslog_level ON system_log(log_level);
 CREATE INDEX idx_syslog_component ON system_log(component);
 CREATE INDEX idx_syslog_time ON system_log(created_at);
+
+-- ============================================================================
+-- UNMATCHED RECORDS
+-- RSS entries that couldn't be matched to a stock symbol
+-- Used for debugging symbol extraction and manual review
+-- ============================================================================
+CREATE TABLE unmatched_records (
+    id INT PRIMARY KEY IDENTITY(1,1),
+    title NVARCHAR(MAX) NOT NULL,
+    link NVARCHAR(500),
+    description NVARCHAR(MAX),
+    pub_date DATETIME2,
+    source_file NVARCHAR(200),
+    data_source NVARCHAR(100),  -- 'NSE' or 'BSE'
+    
+    -- Extraction details
+    extraction_attempt NVARCHAR(MAX),  -- What symbol extraction was attempted
+    filing_category NVARCHAR(100),
+    filing_score DECIMAL(5,2),
+    
+    -- Manual review
+    suggested_symbol NVARCHAR(20),  -- Manually assigned symbol
+    review_status NVARCHAR(50),  -- NEW, REVIEWED, ASSIGNED, REJECTED
+    reviewer_notes NVARCHAR(MAX),
+    
+    created_at DATETIME2 DEFAULT SYSDATETIME(),
+    reviewed_at DATETIME2
+);
+
+CREATE INDEX idx_unmatched_source ON unmatched_records(source_file);
+CREATE INDEX idx_unmatched_status ON unmatched_records(review_status);
+CREATE INDEX idx_unmatched_date ON unmatched_records(created_at);
+
+GO
+
+-- ============================================================================
+-- FILE ISSUES
+-- Log of failed or unknown file types/schemas encountered
+-- ============================================================================
+CREATE TABLE file_issues (
+    id INT PRIMARY KEY IDENTITY(1,1),
+    timestamp DATETIME2 DEFAULT SYSDATETIME(),
+    url NVARCHAR(500) NOT NULL,
+    file_type NVARCHAR(20),         -- e.g., 'pdf', 'xml', 'zip', 'xlsx'
+    issue_type NVARCHAR(100),       -- e.g., 'EXTRACTION_FAILED', 'UNKNOWN_TYPE', 'CORRUPT_FILE'
+    message NVARCHAR(255),          -- Error or issue description
+    sample NVARCHAR(500)            -- Sample of problematic content
+);
+
+CREATE INDEX idx_file_issues_timestamp ON file_issues(timestamp DESC);
+CREATE INDEX idx_file_issues_type ON file_issues(file_type);
+CREATE INDEX idx_file_issues_issue ON file_issues(issue_type);
 
 GO
 

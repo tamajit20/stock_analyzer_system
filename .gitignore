@@ -4,3 +4,14 @@
 
 /.vs
 /venv
+archive/
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+logs/
+Files/
+*.log
+.env
+*.db
+/archive_docker/

@@ -1,0 +1,28 @@
+{
+    "chat.tools.terminal.autoApprove": {
+        "/^python -m py_compile analysis\\\\signal_scorer\\.py; python -m py_compile database\\\\models_sqlserver\\.py; python -m py_compile database\\\\models\\.py; echo \"All files compile OK\"$/": {
+            "approve": true,
+            "matchCommandLine": true
+        },
+        "/^python main\\.py$/": {
+            "approve": true,
+            "matchCommandLine": true
+        },
+        "/^d:/Share/StockAnalyzer/stock_analyzer_system/venv/Scripts/python\\.exe main\\.py$/": {
+            "approve": true,
+            "matchCommandLine": true
+        },
+        "/^python test_sync_pipeline\\.py$/": {
+            "approve": true,
+            "matchCommandLine": true
+        },
+        "/^d:/Share/StockAnalyzer/stock_analyzer_system/venv/Scripts/python\\.exe test_sync_cycle\\.py 2>&1 \\| head -100$/": {
+            "approve": true,
+            "matchCommandLine": true
+        },
+        "/^d:/Share/StockAnalyzer/stock_analyzer_system/venv/Scripts/python\\.exe test_sync_cycle\\.py$/": {
+            "approve": true,
+            "matchCommandLine": true
+        }
+    }
+}

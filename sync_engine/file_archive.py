@@ -60,16 +60,19 @@ class FileArchiveManager:
                 return False, None, msg
 
             # Determine archive subdirectory
+            # Use the source folder name (NSE, BSE, PIB, etc.) as a subfolder
+            source_folder = file_path.parent.name  # e.g. "NSE", "BSE", "PIB"
             if status == "FAILED":
-                archive_subdir = self.archive_failed_dir
+                archive_subdir = self.archive_failed_dir / source_folder
             else:
-                # Archive by date: YYYY/MM/DD
+                # Archive by date: YYYY/MM/DD/<source_folder>
                 today = datetime.now()
                 archive_subdir = (
                     self.archive_by_date_dir /
                     today.strftime("%Y") /
                     today.strftime("%m") /
-                    today.strftime("%d")
+                    today.strftime("%d") /
+                    source_folder
                 )
             
             archive_subdir.mkdir(parents=True, exist_ok=True)

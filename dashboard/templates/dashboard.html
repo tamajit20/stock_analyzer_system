@@ -4,9 +4,48 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Stock Analyzer - Dashboard</title>
-    <link rel="stylesheet" href="{{ url_for('static',filename='style.css') }}?v=10">
+    <link rel="stylesheet" href="{{ url_for('static',filename='style.css') }}?v=13">
 </head>
 <body>
+    <!-- Toast Notification Container -->
+    <div id="toastContainer" class="toast-container"></div>
+    
+    <!-- Notification Center Modal -->
+    <div id="notificationModal" class="modal">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h2>Notification Center</h2>
+                <button class="modal-close">&times;</button>
+            </div>
+            <div class="modal-body">
+                <!-- Config panel -->
+                <div class="notif-config-panel">
+                    <span class="notif-config-title">Alert settings</span>
+                    <label class="notif-toggle-label">
+                        <input type="checkbox" id="pref_notifyBuySignals" checked>
+                        BUY signals (score &ge;75)
+                    </label>
+                    <label class="notif-toggle-label">
+                        <input type="checkbox" id="pref_notifyTopStocks" checked>
+                        Top Stocks (rating &gt;80)
+                    </label>
+                    <label class="notif-toggle-label">
+                        <input type="checkbox" id="pref_notifyFileIssues">
+                        File processing issues
+                    </label>
+                </div>
+                <!-- History list -->
+                <div class="notif-history-header">
+                    <span>Recent alerts</span>
+                    <button id="notifClearHistoryBtn" class="notif-clear-btn">Clear all</button>
+                </div>
+                <div id="notificationList" class="notification-list">
+                    <p class="no-notifications">No notifications</p>
+                </div>
+            </div>
+        </div>
+    </div>
+    
     <div class="container">
         <!-- Header -->
         <header class="header">
@@ -14,53 +53,30 @@
                 <h1>Stock Analyzer Dashboard</h1>
                 <p class="subtitle">RSS Feed Analysis &amp; Market Intelligence</p>
             </div>
+            <div class="header-inline-stats">
+                <div class="inline-stat"><span id="totalEntries">0</span><span class="inline-stat-label">Entries</span></div>
+                <div class="inline-stat"><span id="totalCompanies">0</span><span class="inline-stat-label">Companies</span></div>
+                <div class="inline-stat"><span id="totalFiles">0</span><span class="inline-stat-label">Files</span></div>
+                <div class="inline-stat"><span id="entriesWithSymbols">0</span><span class="inline-stat-label">Symbols</span></div>
+            </div>
             <div class="header-status">
+                <button id="notificationCenterBtn" class="notification-center-btn" title="View notifications">
+                    <span class="bell-icon">🔔</span>
+                    <span class="notification-badge" id="notificationBadge">0</span>
+                </button>
                 <span class="status-light" id="statusLight"></span>
                 <span id="statusText">Connecting...</span>
             </div>
         </header>
-
-        <!-- Stats Cards -->
-        <section class="stats-grid" id="statsGrid">
-            <div class="stat-card">
-                <div class="stat-icon">&#128200;</div>
-                <div class="stat-content">
-                    <div class="stat-value" id="totalEntries">0</div>
-                    <div class="stat-label">RSS Entries</div>
-                </div>
-            </div>
-            
-            <div class="stat-card bullish">
-                <div class="stat-icon">&#127970;</div>
-                <div class="stat-content">
-                    <div class="stat-value" id="totalCompanies">0</div>
-                    <div class="stat-label">Companies</div>
-                </div>
-            </div>
-            
-            <div class="stat-card">
-                <div class="stat-icon">&#128196;</div>
-                <div class="stat-content">
-                    <div class="stat-value" id="totalFiles">0</div>
-                    <div class="stat-label">Files Processed</div>
-                </div>
-            </div>
-            
-            <div class="stat-card accent">
-                <div class="stat-icon">&#128279;</div>
-                <div class="stat-content">
-                    <div class="stat-value" id="entriesWithSymbols">0</div>
-                    <div class="stat-label">Unique Symbols</div>
-                </div>
-            </div>
-        </section>
 
         <!-- Tab Navigation -->
         <div class="tab-nav">
             <button class="tab-btn active" data-tab="entries">RSS Entries</button>
             <button class="tab-btn" data-tab="companies">Companies</button>
             <button class="tab-btn" data-tab="top-stocks">Top Stocks</button>
+            <button class="tab-btn" data-tab="signal-scores">Signal Scores</button>
             <button class="tab-btn" data-tab="files">Files</button>
+            <button class="tab-btn" data-tab="file-issues">File Issues</button>
             <button class="tab-btn" data-tab="alerts">Alerts</button>
         </div>
 
@@ -69,91 +85,287 @@
             <!-- RSS Entries Tab -->
             <section class="card tab-pane active" id="tab-entries">
                 <h2>Latest Data Snapshots <small style="font-weight:normal;color:#6b7280;font-size:0.6em">(click a row to see details)</small></h2>
-                <div class="table-container">
-                    <table class="data-table" id="entriesTable">
-                        <thead>
-                            <tr>
-                                <th style="width:30px"></th>
-                                <th style="width:110px">Symbol</th>
-                                <th>Title</th>
-                                <th style="width:130px">Category</th>
-                                <th style="width:70px">Source</th>
-                                <th style="width:160px">File</th>
-                                <th style="width:120px">Pub Date</th>
-                                <th style="width:120px">Created</th>
-                            </tr>
-                        </thead>
-                        <tbody id="entriesTableBody">
-                            <tr><td colspan="8" class="loading">Loading...</td></tr>
-                        </tbody>
-                    </table>
+                <div class="table-search-bar">
+                    <input type="text" id="entriesSearch" class="table-search-input" placeholder="Search symbol, company, title, category..." autocomplete="off">
+                    <button class="table-search-clear" id="entriesSearchClear" title="Clear">&#10005;</button>
+                </div>
+                <div class="table-wrapper">
+                    <div class="table-container">
+                        <table class="data-table" id="entriesTable">
+                            <thead>
+                                <tr>
+                                    <th style="width:30px"></th>
+                                    <th style="width:110px">Symbol</th>
+                                    <th>Title</th>
+                                    <th style="width:130px">Category</th>
+                                    <th style="width:70px">Source</th>
+                                    <th style="width:160px">File</th>
+                                    <th style="width:120px">Pub Date</th>
+                                    <th style="width:120px">Created</th>
+                                </tr>
+                            </thead>
+                            <tbody id="entriesTableBody">
+                                <tr><td colspan="8" class="loading">Loading...</td></tr>
+                            </tbody>
+                        </table>
+                    </div>
+                    <div class="pagination-controls" id="entriesPagination">
+                        <div class="pagination-info">
+                            <label>Per page: 
+                                <select id="entriesPerPage" class="page-size-select">
+                                    <option value="10">10</option>
+                                    <option value="25">25</option>
+                                    <option value="50" selected>50</option>
+                                    <option value="100">100</option>
+                                    <option value="250">250</option>
+                                </select>
+                            </label>
+                            <span id="entriesPageInfo" style="margin-left: 20px;">Page 1 of 1</span>
+                        </div>
+                        <div class="pagination-buttons">
+                            <button id="entriesPrevBtn" class="pagination-btn">&lt; Previous</button>
+                            <span id="entriesPageNumbers" class="page-numbers"></span>
+                            <button id="entriesNextBtn" class="pagination-btn">Next &gt;</button>
+                        </div>
+                    </div>
                 </div>
             </section>
 
             <!-- Companies Tab -->
             <section class="card tab-pane" id="tab-companies">
                 <h2>Tracked Companies</h2>
-                <div class="table-container">
-                    <table class="data-table">
-                        <thead>
-                            <tr>
-                                <th>Symbol</th>
-                                <th>Company Name</th>
-                                <th>Sector</th>
-                                <th>Exchange</th>
-                                <th>ISIN</th>
-                                <th>BSE Code</th>
-                                <th>Entries</th>
-                            </tr>
-                        </thead>
-                        <tbody id="companiesTableBody">
-                            <tr><td colspan="7" class="loading">Loading...</td></tr>
-                        </tbody>
-                    </table>
+                <div class="table-search-bar">
+                    <input type="text" id="companiesSearch" class="table-search-input" placeholder="Search symbol, company, sector, exchange..." autocomplete="off">
+                    <button class="table-search-clear" id="companiesSearchClear" title="Clear">&#10005;</button>
+                </div>
+                <div class="table-wrapper">
+                    <div class="table-container">
+                        <table class="data-table" id="companiesTable">
+                            <thead>
+                                <tr>
+                                    <th>Symbol</th>
+                                    <th>Company Name</th>
+                                    <th>Sector</th>
+                                    <th>Exchange</th>
+                                    <th>ISIN</th>
+                                    <th>BSE Code</th>
+                                    <th>Entries</th>
+                                </tr>
+                            </thead>
+                            <tbody id="companiesTableBody">
+                                <tr><td colspan="7" class="loading">Loading...</td></tr>
+                            </tbody>
+                        </table>
+                    </div>
+                    <div class="pagination-controls" id="companiesPagination">
+                        <div class="pagination-info">
+                            <label>Per page: 
+                                <select id="companiesPerPage" class="page-size-select">
+                                    <option value="10">10</option>
+                                    <option value="25">25</option>
+                                    <option value="50" selected>50</option>
+                                    <option value="100">100</option>
+                                    <option value="250">250</option>
+                                </select>
+                            </label>
+                            <span id="companiesPageInfo" style="margin-left: 20px;">Page 1 of 1</span>
+                        </div>
+                        <div class="pagination-buttons">
+                            <button id="companiesPrevBtn" class="pagination-btn">&lt; Previous</button>
+                            <span id="companiesPageNumbers" class="page-numbers"></span>
+                            <button id="companiesNextBtn" class="pagination-btn">Next &gt;</button>
+                        </div>
+                    </div>
                 </div>
             </section>
 
             <!-- Top Stocks Tab -->
             <section class="card tab-pane" id="tab-top-stocks">
                 <h2>Stock Ratings <small style="font-weight:normal;color:#6b7280;font-size:0.6em">(ranked by filing value, click to see filings)</small></h2>
-                <div class="table-container">
-                    <table class="data-table" id="topStocksTable">
-                        <thead>
-                            <tr>
-                                <th style="width:30px"></th>
-                                <th style="width:40px">#</th>
-                                <th style="width:100px">Symbol</th>
-                                <th>Company</th>
-                                <th style="width:120px">Rating</th>
-                                <th style="width:90px">Filings</th>
-                                <th style="width:80px">Source</th>
-                                <th style="width:110px">Top Signal</th>
-                                <th style="width:80px">Activity</th>
-                            </tr>
-                        </thead>
-                        <tbody id="topStocksTableBody">
-                            <tr><td colspan="9" class="loading">Loading...</td></tr>
-                        </tbody>
-                    </table>
+                <div class="table-search-bar">
+                    <input type="text" id="topStocksSearch" class="table-search-input" placeholder="Search symbol or company name..." autocomplete="off">
+                    <button class="table-search-clear" id="topStocksSearchClear" title="Clear">&#10005;</button>
+                </div>
+                <div class="table-wrapper">
+                    <div class="table-container">
+                        <table class="data-table" id="topStocksTable">
+                            <thead>
+                                <tr>
+                                    <th style="width:30px"></th>
+                                    <th style="width:40px">#</th>
+                                    <th style="width:100px">Symbol</th>
+                                    <th>Company</th>
+                                    <th style="width:120px">Rating</th>
+                                    <th style="width:90px">Filings</th>
+                                    <th style="width:80px">Source</th>
+                                    <th style="width:110px">Top Signal</th>
+                                    <th style="width:80px">Activity</th>
+                                </tr>
+                            </thead>
+                            <tbody id="topStocksTableBody">
+                                <tr><td colspan="9" class="loading">Loading...</td></tr>
+                            </tbody>
+                        </table>
+                    </div>
+                    <div class="pagination-controls" id="topStocksPagination">
+                        <div class="pagination-info">
+                            <label>Per page: 
+                                <select id="topStocksPerPage" class="page-size-select">
+                                    <option value="10">10</option>
+                                    <option value="25">25</option>
+                                    <option value="50" selected>50</option>
+                                    <option value="100">100</option>
+                                    <option value="250">250</option>
+                                </select>
+                            </label>
+                            <span id="topStocksPageInfo" style="margin-left: 20px;">Page 1 of 1</span>
+                        </div>
+                        <div class="pagination-buttons">
+                            <button id="topStocksPrevBtn" class="pagination-btn">&lt; Previous</button>
+                            <span id="topStocksPageNumbers" class="page-numbers"></span>
+                            <button id="topStocksNextBtn" class="pagination-btn">Next &gt;</button>
+                        </div>
+                    </div>
+                </div>
+            </section>
+
+            <!-- Signal Scores Tab -->
+            <section class="card tab-pane" id="tab-signal-scores">
+                <h2>Signal Scores <small style="font-weight:normal;color:#6b7280;font-size:0.6em">(composite: Insider + Financial + FII + Governance + Filing)</small></h2>
+                <div class="table-search-bar">
+                    <input type="text" id="signalScoresSearch" class="table-search-input" placeholder="Search symbol or company name..." autocomplete="off">
+                    <button class="table-search-clear" id="signalScoresSearchClear" title="Clear">&#10005;</button>
+                </div>
+                <div class="table-wrapper">
+                    <div class="table-container">
+                        <table class="data-table" id="signalScoresTable">
+                            <thead>
+                                <tr>
+                                    <th style="width:40px">#</th>
+                                    <th style="width:100px">Symbol</th>
+                                    <th>Company</th>
+                                    <th style="width:100px">Score</th>
+                                    <th style="width:100px">Signal</th>
+                                    <th style="width:280px">Component Breakdown</th>
+                                    <th style="width:80px">Hist Adj</th>
+                                    <th style="width:60px">Issues</th>
+                                </tr>
+                            </thead>
+                            <tbody id="signalScoresTableBody">
+                                <tr><td colspan="8" class="loading">Loading signal scores...</td></tr>
+                            </tbody>
+                        </table>
+                    </div>
+                    <div class="pagination-controls" id="signalScoresPagination">
+                        <div class="pagination-info">
+                            <label>Per page: 
+                                <select id="signalScoresPerPage" class="page-size-select">
+                                    <option value="10">10</option>
+                                    <option value="25">25</option>
+                                    <option value="50" selected>50</option>
+                                    <option value="100">100</option>
+                                    <option value="250">250</option>
+                                </select>
+                            </label>
+                            <span id="signalScoresPageInfo" style="margin-left: 20px;">Page 1 of 1</span>
+                        </div>
+                        <div class="pagination-buttons">
+                            <button id="signalScoresPrevBtn" class="pagination-btn">&lt; Previous</button>
+                            <span id="signalScoresPageNumbers" class="page-numbers"></span>
+                            <button id="signalScoresNextBtn" class="pagination-btn">Next &gt;</button>
+                        </div>
+                    </div>
                 </div>
             </section>
 
             <!-- Files Tab -->
             <section class="card tab-pane" id="tab-files">
                 <h2>Processed Files</h2>
-                <div class="table-container">
-                    <table class="data-table">
-                        <thead>
-                            <tr>
-                                <th>File</th>
-                                <th>Status</th>
-                                <th>Last Modified</th>
-                            </tr>
-                        </thead>
-                        <tbody id="filesTableBody">
-                            <tr><td colspan="3" class="loading">Loading...</td></tr>
-                        </tbody>
-                    </table>
+                <div class="table-search-bar">
+                    <input type="text" id="filesSearch" class="table-search-input" placeholder="Search file name or status..." autocomplete="off">
+                    <button class="table-search-clear" id="filesSearchClear" title="Clear">&#10005;</button>
+                </div>
+                <div class="table-wrapper">
+                    <div class="table-container">
+                        <table class="data-table" id="filesTable">
+                            <thead>
+                                <tr>
+                                    <th>File</th>
+                                    <th>Status</th>
+                                    <th>Last Modified</th>
+                                </tr>
+                            </thead>
+                            <tbody id="filesTableBody">
+                                <tr><td colspan="3" class="loading">Loading...</td></tr>
+                            </tbody>
+                        </table>
+                    </div>
+                    <div class="pagination-controls" id="filesPagination">
+                        <div class="pagination-info">
+                            <label>Per page: 
+                                <select id="filesPerPage" class="page-size-select">
+                                    <option value="10">10</option>
+                                    <option value="25">25</option>
+                                    <option value="50" selected>50</option>
+                                    <option value="100">100</option>
+                                    <option value="250">250</option>
+                                </select>
+                            </label>
+                            <span id="filesPageInfo" style="margin-left: 20px;">Page 1 of 1</span>
+                        </div>
+                        <div class="pagination-buttons">
+                            <button id="filesPrevBtn" class="pagination-btn">&lt; Previous</button>
+                            <span id="filesPageNumbers" class="page-numbers"></span>
+                            <button id="filesNextBtn" class="pagination-btn">Next &gt;</button>
+                        </div>
+                    </div>
+                </div>
+            </section>
+
+            <!-- File Issues Tab -->
+            <section class="card tab-pane" id="tab-file-issues">
+                <h2>File Issues <small style="font-weight:normal;color:#ef4444;font-size:0.6em">(failed or unknown schema)</small></h2>
+                <div class="table-search-bar">
+                    <input type="text" id="fileIssuesSearch" class="table-search-input" placeholder="Search URL, issue type, message..." autocomplete="off">
+                    <button class="table-search-clear" id="fileIssuesSearchClear" title="Clear">&#10005;</button>
+                </div>
+                <div class="table-wrapper">
+                    <div class="table-container">
+                        <table class="data-table" id="fileIssuesTable">
+                            <thead>
+                                <tr>
+                                    <th>Time</th>
+                                    <th>URL</th>
+                                    <th>Type</th>
+                                    <th>Issue</th>
+                                    <th>Message</th>
+                                    <th>Sample</th>
+                                </tr>
+                            </thead>
+                            <tbody id="fileIssuesTableBody">
+                                <tr><td colspan="6" class="loading">Loading file issues...</td></tr>
+                            </tbody>
+                        </table>
+                    </div>
+                    <div class="pagination-controls" id="fileIssuesPagination">
+                        <div class="pagination-info">
+                            <label>Per page: 
+                                <select id="fileIssuesPerPage" class="page-size-select">
+                                    <option value="10">10</option>
+                                    <option value="25">25</option>
+                                    <option value="50" selected>50</option>
+                                    <option value="100">100</option>
+                                    <option value="250">250</option>
+                                </select>
+                            </label>
+                            <span id="fileIssuesPageInfo" style="margin-left: 20px;">Page 1 of 1</span>
+                        </div>
+                        <div class="pagination-buttons">
+                            <button id="fileIssuesPrevBtn" class="pagination-btn">&lt; Previous</button>
+                            <span id="fileIssuesPageNumbers" class="page-numbers"></span>
+                            <button id="fileIssuesNextBtn" class="pagination-btn">Next &gt;</button>
+                        </div>
+                    </div>
                 </div>
             </section>
 
@@ -173,6 +385,7 @@
         </footer>
     </div>
 
-    <script src="{{ url_for('static', filename='dashboard.js') }}?v=10"></script>
+    <script src="{{ url_for('static', filename='dashboard.js') }}?v=13"></script>
+    <script src="{{ url_for('static', filename='notifications.js') }}?v=4"></script>
 </body>
 </html>

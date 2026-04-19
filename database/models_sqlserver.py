@@ -9,27 +9,74 @@ from datetime import datetime, timedelta
 from typing import List, Dict, Optional, Tuple
 import json
 import logging
-
 from config import DATABASE_CONFIG
 
 logger = logging.getLogger(__name__)
 
 
 class SQLServerConnection:
-    """Manage SQL Server database connections"""
+    def close(self):
+        """Close database connection."""
+        if self.connection:
+            self.connection.close()
 
     def __init__(self, server: str = None, database: str = None):
         """
         Initialize SQL Server connection
-        
         Args:
             server: SQL Server instance (e.g., 'TAMAJITLAPTOP\\SQLEXPRESS')
             database: Database name (e.g., 'StockAnalyzerDB')
         """
         self.server = server or DATABASE_CONFIG.get("server", "TAMAJITLAPTOP\\SQLEXPRESS")
         self.database = database or DATABASE_CONFIG.get("database", "StockAnalyzerDB")
+        self.username = DATABASE_CONFIG.get("username", "")
+        self.password = DATABASE_CONFIG.get("password", "")
         self.connection = None
         self.connection_string = None
+
+    def commit(self):
+        """Commit the current transaction."""
+        if self.connection:
+            self.connection.commit()
+
+    def rollback(self):
+        """Rollback the current transaction."""
+        if self.connection:
+            self.connection.rollback()
+
+    def execute(self, sql: str, params=None):
+        """Execute SQL query and return cursor."""
+        cursor = self.connection.cursor()
+        if params:
+            cursor.execute(sql, params)
+        else:
+            cursor.execute(sql)
+        return cursor
+
+    def fetch_one(self, sql: str, params=None):
+        """Fetch single row as dictionary."""
+        cursor = self.execute(sql, params)
+        row = cursor.fetchone()
+        if row:
+            columns = [desc[0] for desc in cursor.description]
+            return dict(zip(columns, row))
+        return None
+
+    def fetch_all(self, sql: str, params=None):
+        """Fetch all rows as list of dictionaries."""
+        cursor = self.execute(sql, params)
+        rows = cursor.fetchall()
+        if rows and cursor.description:
+            columns = [desc[0] for desc in cursor.description]
+            return [dict(zip(columns, row)) for row in rows]
+        return []
+
+    def scalar(self, query, params=None):
+        """Fetch single scalar value from a query."""
+        cursor = self.connection.cursor()
+        cursor.execute(query, params or [])
+        row = cursor.fetchone()
+        return row[0] if row else None
 
     def build_connection_string(self):
         """Build ODBC connection string"""
@@ -40,7 +87,6 @@ class SQLServerConnection:
             "SQL Server Native Client 11.0",
             "SQL Server"
         ]
-        
         driver = None
         for d in drivers:
             try:
@@ -51,18 +97,27 @@ class SQLServerConnection:
                     break
             except:
                 pass
-        
         if not driver:
-            driver = "ODBC Driver 17 for SQL Server"  # Default fallback
-        
-        self.connection_string = (
-            f"DRIVER={{{driver}}};"
-            f"SERVER={self.server};"
-            f"DATABASE={self.database};"
-            f"Trusted_Connection=yes;"
-        )
-        
-        logger.info(f"Connection string: DRIVER={driver};SERVER={self.server};DATABASE={self.database};Trusted_Connection=yes;")
+            driver = "ODBC Driver 18 for SQL Server"  # Default fallback
+        if self.username and self.password:
+            # SQL Server authentication (used in Docker / cross-platform)
+            self.connection_string = (
+                f"DRIVER={{{driver}}};"
+                f"SERVER={self.server};"
+                f"DATABASE={self.database};"
+                f"UID={self.username};"
+                f"PWD={self.password};"
+                f"TrustServerCertificate=yes;"
+            )
+        else:
+            # Windows authentication (used on local Windows machine)
+            self.connection_string = (
+                f"DRIVER={{{driver}}};"
+                f"SERVER={self.server};"
+                f"DATABASE={self.database};"
+                f"Trusted_Connection=yes;"
+            )
+        logger.info(f"Connection string: DRIVER={driver};SERVER={self.server};DATABASE={self.database};Auth={'SQL' if self.username else 'Windows'}")
         return self.connection_string
 
     def connect(self):
@@ -70,77 +125,54 @@ class SQLServerConnection:
         try:
             self.build_connection_string()
             self.connection = pyodbc.connect(self.connection_string, timeout=DATABASE_CONFIG.get("connection_timeout", 30))
-            
             logger.info(f"SQL Server connection established: {self.server}\\{self.database}")
             return self.connection
         except Exception as e:
             logger.error(f"SQL Server connection failed: {e}")
             raise
 
-    def close(self):
-        """Close database connection"""
-        if self.connection:
-            self.connection.close()
-            logger.info("SQL Server connection closed")
+# ---------------------------------------------------------------------------
+# File Issues Model
+# ---------------------------------------------------------------------------
+class FileIssueModel:
+    """Model for file_issues table (log of failed/unknown files)"""
+    def __init__(self, db: SQLServerConnection):
+        self.db = db
 
-    def execute(self, sql: str, params: Tuple = ()) -> pyodbc.Cursor:
-        """Execute SQL query"""
+    def log_issue(self, url: str, file_type: str, issue_type: str, message: str, sample: str):
+        from datetime import datetime
+        sql = (
+            "INSERT INTO file_issues (timestamp, url, file_type, issue_type, message, sample) "
+            "VALUES (?, ?, ?, ?, ?, ?)"
+        )
         try:
-            cursor = self.connection.cursor()
-            if params:
-                cursor.execute(sql, params)
-            else:
-                cursor.execute(sql)
-            return cursor
+            self.db.execute(sql, (datetime.now(), url, file_type, issue_type, message[:255], sample[:500]))
+            self.db.commit()
         except Exception as e:
-            logger.error(f"SQL execution error: {e}\nSQL: {sql}\nParams: {params}")
-            raise
+            logger.error(f"Failed to log file issue to DB: {e}")
 
-    def execute_many(self, sql: str, params_list: List[Tuple]):
-        """Execute multiple SQL statements (batch)"""
+    def count(self):
+        """Get total count of file issues"""
+        sql = "SELECT COUNT(*) as total FROM file_issues"
         try:
-            cursor = self.connection.cursor()
-            for params in params_list:
-                cursor.execute(sql, params)
-            return cursor
+            result = self.db.fetch_one(sql)
+            return result['total'] if result else 0
         except Exception as e:
-            logger.error(f"Batch SQL execution error: {e}\nSQL: {sql}")
-            raise
+            logger.error(f"Failed to count file issues: {e}")
+            return 0
 
-    def commit(self):
-        """Commit transaction"""
-        self.connection.commit()
-        logger.debug("Transaction committed")
-
-    def rollback(self):
-        """Rollback transaction"""
-        self.connection.rollback()
-        logger.debug("Transaction rolled back")
-
-    def fetch_one(self, sql: str, params: Tuple = ()) -> Optional[Dict]:
-        """Fetch single row as dictionary"""
-        cursor = self.execute(sql, params)
-        row = cursor.fetchone()
-        if row:
-            # Convert pyodbc.Row to dict
-            columns = [description[0] for description in cursor.description]
-            return dict(zip(columns, row))
-        return None
-
-    def fetch_all(self, sql: str, params: Tuple = ()) -> List[Dict]:
-        """Fetch all rows as list of dictionaries"""
-        cursor = self.execute(sql, params)
-        rows = cursor.fetchall()
-        if rows and cursor.description:
-            columns = [description[0] for description in cursor.description]
-            return [dict(zip(columns, row)) for row in rows]
-        return []
-
-    def scalar(self, sql: str, params: Tuple = ()):
-        """Fetch single scalar value"""
-        cursor = self.execute(sql, params)
-        row = cursor.fetchone()
-        return row[0] if row else None
+    def get_recent(self, limit=200, offset=0):
+        """Get paginated recent file issues"""
+        sql = (
+            "SELECT timestamp, url, file_type, issue_type, message, sample "
+            "FROM file_issues ORDER BY timestamp DESC "
+            "OFFSET ? ROWS FETCH NEXT ? ROWS ONLY"
+        )
+        try:
+            return self.db.fetch_all(sql, (offset, limit))
+        except Exception as e:
+            logger.error(f"Failed to fetch file issues from DB: {e}")
+            return []
 
 
 class FileManifestModel:
@@ -273,7 +305,8 @@ class SnapshotModel:
         'revenue_crores', 'profit_crores', 'eps', 'operating_margin', 'net_margin',
         'debt_to_equity', 'roe', 'fii_holding_percent', 'dii_holding_percent',
         'promoter_holding_percent', 'insider_buys', 'insider_sells',
-        'insider_buy_quantity', 'insider_sell_quantity', 'insider_sentiment',
+        'insider_buy_quantity', 'insider_sell_quantity',
+        'insider_buy_value', 'insider_sell_value', 'insider_sentiment',
         'dividend_announced', 'dividend_ex_date', 'corporate_action',
         'governance_score', 'brsr_score', 'related_party_transactions',
         'regulatory_violations', 'data_source', 'source_file',
@@ -465,6 +498,74 @@ class AlertModel:
         return self.db.fetch_all(sql)
 
 
+class ArchiveModel:
+    """Model for querying archive tables (daily, weekly) for historical context."""
+
+    def __init__(self, db: SQLServerConnection):
+        self.db = db
+
+    def get_daily_history(self, symbol: str, days: int = 60) -> List[Dict]:
+        """Get daily archive records for a symbol over the last N days."""
+        sql = """
+        SELECT * FROM archive_daily
+        WHERE symbol = ? AND date >= DATEADD(DAY, ?, CAST(SYSDATETIME() AS DATE))
+        ORDER BY date DESC
+        """
+        return self.db.fetch_all(sql, (symbol, -days))
+
+    def get_weekly_history(self, symbol: str, weeks: int = 12) -> List[Dict]:
+        """Get weekly archive records for a symbol over the last N weeks."""
+        sql = """
+        SELECT * FROM archive_weekly
+        WHERE symbol = ? AND week_end >= DATEADD(WEEK, ?, CAST(SYSDATETIME() AS DATE))
+        ORDER BY week_end DESC
+        """
+        return self.db.fetch_all(sql, (symbol, -weeks))
+
+    def get_fii_trend(self, symbol: str, days: int = 60) -> List[Dict]:
+        """Get FII holdings trend from daily archives."""
+        sql = """
+        SELECT date, fii_holdings, fii_change_daily
+        FROM archive_daily
+        WHERE symbol = ? AND date >= DATEADD(DAY, ?, CAST(SYSDATETIME() AS DATE))
+              AND fii_holdings IS NOT NULL
+        ORDER BY date ASC
+        """
+        return self.db.fetch_all(sql, (symbol, -days))
+
+    def get_insider_trend(self, symbol: str, days: int = 60) -> List[Dict]:
+        """Get insider trading trend from daily archives."""
+        sql = """
+        SELECT date, insider_buy_count, insider_sell_count, insider_activity
+        FROM archive_daily
+        WHERE symbol = ? AND date >= DATEADD(DAY, ?, CAST(SYSDATETIME() AS DATE))
+        ORDER BY date ASC
+        """
+        return self.db.fetch_all(sql, (symbol, -days))
+
+    def get_filing_trend(self, symbol: str, days: int = 60) -> List[Dict]:
+        """Get filing score trend from daily archives."""
+        sql = """
+        SELECT date, filing_count, max_filing_score, avg_filing_score, top_filing_category
+        FROM archive_daily
+        WHERE symbol = ? AND date >= DATEADD(DAY, ?, CAST(SYSDATETIME() AS DATE))
+              AND filing_count > 0
+        ORDER BY date DESC
+        """
+        return self.db.fetch_all(sql, (symbol, -days))
+
+    def get_financial_trend(self, symbol: str, days: int = 60) -> List[Dict]:
+        """Get financial metrics trend from daily archives."""
+        sql = """
+        SELECT date, avg_revenue, avg_profit, avg_eps
+        FROM archive_daily
+        WHERE symbol = ? AND date >= DATEADD(DAY, ?, CAST(SYSDATETIME() AS DATE))
+              AND (avg_revenue IS NOT NULL OR avg_profit IS NOT NULL)
+        ORDER BY date ASC
+        """
+        return self.db.fetch_all(sql, (symbol, -days))
+
+
 class DatabaseInitializer:
     """Database initialization and setup"""
 
@@ -531,3 +632,70 @@ class DatabaseInitializer:
         except Exception as e:
             logger.error(f"Error getting database info: {e}")
             return {}
+
+class UnmatchedRecordModel:
+    """Model for unmatched_records table - stores RSS entries without matched symbols"""
+
+    def __init__(self, db: SQLServerConnection):
+        self.db = db
+
+    def add_unmatched(self, title: str, link: str = None, description: str = None, 
+                     pub_date: datetime = None, source_file: str = None, 
+                     data_source: str = None, filing_category: str = None,
+                     filing_score: float = None) -> int:
+        """Add record that couldn't be matched to a symbol"""
+        try:
+            sql = """
+            INSERT INTO unmatched_records 
+            (title, link, description, pub_date, source_file, data_source, 
+             filing_category, filing_score, review_status, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'NEW', SYSDATETIME())
+            """
+            cursor = self.db.execute(sql, (
+                title, link, description, pub_date or datetime.now(),
+                source_file, data_source, filing_category, filing_score
+            ))
+            self.db.commit()
+            logger.debug(f"Unmatched record stored: {title[:50]}...")
+            return cursor.rowcount
+        except Exception as e:
+            logger.error(f"Error adding unmatched record: {e}")
+            self.db.rollback()
+            return 0
+
+    def get_unmatched(self, limit: int = 100, review_status: str = "NEW") -> List[Dict]:
+        """Get unmatched records for review"""
+        sql = f"""
+        SELECT TOP {limit} * FROM unmatched_records 
+        WHERE review_status = ? 
+        ORDER BY created_at DESC
+        """
+        return self.db.fetch_all(sql, (review_status,))
+
+    def get_count_by_status(self) -> Dict[str, int]:
+        """Get count of unmatched records by review status"""
+        sql = """
+        SELECT review_status, COUNT(*) as count 
+        FROM unmatched_records 
+        GROUP BY review_status
+        """
+        rows = self.db.fetch_all(sql)
+        return {row['review_status']: row['count'] for row in rows} if rows else {}
+
+    def assign_symbol(self, record_id: int, symbol: str, reviewer_notes: str = None) -> int:
+        """Assign a symbol to an unmatched record (for manual correction)"""
+        try:
+            sql = """
+            UPDATE unmatched_records 
+            SET suggested_symbol = ?, review_status = 'ASSIGNED', 
+                reviewer_notes = ?, reviewed_at = SYSDATETIME()
+            WHERE id = ?
+            """
+            cursor = self.db.execute(sql, (symbol, reviewer_notes, record_id))
+            self.db.commit()
+            logger.info(f"Unmatched record {record_id} assigned to {symbol}")
+            return cursor.rowcount
+        except Exception as e:
+            logger.error(f"Error assigning symbol to unmatched record: {e}")
+            self.db.rollback()
+            return 0

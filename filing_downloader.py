@@ -1,3 +1,44 @@
+from typing import Callable, Dict
+from config import PARSER_ENGINE
+
+# Modular parser registry
+_PARSER_REGISTRY: Dict[str, Callable[[bytes, str], str]] = {}
+
+def register_parser(file_ext: str, parser_func: Callable[[bytes, str], str]):
+    """Register a parser for a file extension (e.g., '.xml')."""
+    _PARSER_REGISTRY[file_ext.lower()] = parser_func
+
+def modular_extract_filing_content(url: str) -> str:
+    """Download a filing URL and extract its text content using modular registry."""
+    if not url:
+        return ''
+    lower_url = url.lower()
+    # Skip generic BSE/NSE nav pages — no downloadable content (same as legacy path)
+    if 'corporates_act.html' in lower_url or 'corporate-filings-actions' in lower_url:
+        return ''
+    data = _download(url)
+    if not data:
+        return ''
+    # Try registry by file extension
+    for ext, parser in _PARSER_REGISTRY.items():
+        if lower_url.endswith(ext):
+            try:
+                return parser(data, url)
+            except Exception as e:
+                logger.warning(f"Modular parser failed for {url}: {e}")
+                _log_file_issue(url, ext, 'modular_parser_error', str(e), '')
+                return ''
+    # Fallback: try to extract all text and log schema
+    try:
+        text = data.decode('utf-8', errors='replace')
+        logger.warning(f"Unknown file type for {url}. Sample: {text[:200].replace(chr(10), ' ')}")
+        _log_file_issue(url, 'unknown', 'unknown_file_type', f'Unknown file type', text[:200])
+        return text[:MAX_TEXT_LENGTH]
+    except Exception as e:
+        logger.warning(f"Unknown file type and failed to decode for {url}: {e}")
+        _log_file_issue(url, 'unknown', 'decode_error', str(e), '')
+        return ''
+
 """
 Filing Content Downloader & Extractor
 Downloads linked files (ZIP, XML, PDF) from NSE/BSE and extracts text content
@@ -14,10 +55,13 @@ import io
 import logging
 import re
 import ssl
+import time
+import urllib.error
 import urllib.request
 import zipfile
 import xml.etree.ElementTree as ET
 from typing import Optional
+from config import DOWNLOAD_RETRY
 
 logger = logging.getLogger(__name__)
 
@@ -34,28 +78,60 @@ _HEADERS = {
 MAX_DOWNLOAD_BYTES = 10 * 1024 * 1024
 # Max text to store per filing
 MAX_TEXT_LENGTH = 5000
-# Download timeout in seconds
-TIMEOUT = 20
+# Download timeout from config
+TIMEOUT = DOWNLOAD_RETRY["filing_timeout"]
 
 
 def _download(url: str) -> Optional[bytes]:
-    """Download a URL and return raw bytes, or None on failure."""
-    try:
-        req = urllib.request.Request(url, headers=_HEADERS)
-        resp = urllib.request.urlopen(req, context=_SSL_CTX, timeout=TIMEOUT)
-        # Check content length if available
-        cl = resp.headers.get('Content-Length')
-        if cl and int(cl) > MAX_DOWNLOAD_BYTES:
-            logger.info("Skipping %s — too large (%s bytes)", url, cl)
-            return None
-        data = resp.read(MAX_DOWNLOAD_BYTES + 1)
-        if len(data) > MAX_DOWNLOAD_BYTES:
-            logger.info("Skipping %s — exceeded max size", url)
-            return None
-        return data
-    except Exception as e:
-        logger.warning("Download failed for %s: %s", url, e)
-        return None
+    """Download a URL with retry + exponential backoff. Returns raw bytes or None."""
+    max_retries = DOWNLOAD_RETRY["max_retries"]
+    backoff_base = DOWNLOAD_RETRY["backoff_base"]
+    backoff_factor = DOWNLOAD_RETRY["backoff_factor"]
+    backoff_max = DOWNLOAD_RETRY["backoff_max"]
+    retry_on_status = DOWNLOAD_RETRY["retry_on_status"]
+
+    last_error = None
+    for attempt in range(1, max_retries + 2):  # 1 initial + max_retries
+        try:
+            req = urllib.request.Request(url, headers=_HEADERS)
+            resp = urllib.request.urlopen(req, context=_SSL_CTX, timeout=TIMEOUT)
+            # Check content length if available
+            cl = resp.headers.get('Content-Length')
+            if cl and int(cl) > MAX_DOWNLOAD_BYTES:
+                logger.info("Skipping %s — too large (%s bytes)", url, cl)
+                return None
+            data = resp.read(MAX_DOWNLOAD_BYTES + 1)
+            if len(data) > MAX_DOWNLOAD_BYTES:
+                logger.info("Skipping %s — exceeded max size", url)
+                return None
+            if attempt > 1:
+                logger.info("Download succeeded on attempt %d: %s", attempt, url)
+            return data
+        except urllib.error.HTTPError as e:
+            last_error = e
+            if e.code not in retry_on_status:
+                logger.warning("Download failed (HTTP %d, not retryable): %s", e.code, url)
+                return None
+            logger.warning("Download HTTP %d (attempt %d/%d): %s",
+                           e.code, attempt, max_retries + 1, url)
+        except (urllib.error.URLError, TimeoutError, OSError) as e:
+            last_error = e
+            logger.warning("Download error (attempt %d/%d): %s — %s",
+                           attempt, max_retries + 1, url, e)
+        except Exception as e:
+            last_error = e
+            logger.warning("Download unexpected error (attempt %d/%d): %s — %s",
+                           attempt, max_retries + 1, url, e)
+
+        # Don't sleep after the last attempt
+        if attempt <= max_retries:
+            delay = min(backoff_base * (backoff_factor ** (attempt - 1)), backoff_max)
+            logger.debug("Retrying in %.1fs...", delay)
+            time.sleep(delay)
+
+    logger.warning("Download failed after %d attempts: %s — %s",
+                   max_retries + 1, url, last_error)
+    return None
 
 
 def _extract_xml_text(xml_bytes: bytes) -> str:
@@ -85,32 +161,37 @@ def _extract_xml_text(xml_bytes: bytes) -> str:
 
 
 def _extract_pdf_text(pdf_bytes: bytes) -> str:
-    """Extract text from PDF using pdfplumber with overall timeout."""
-    import concurrent.futures
-
-    def _do_extract():
+    """Extract text from PDF using pdfplumber (synchronous, Windows-compatible)."""
+    try:
         import pdfplumber
+        
+        # Open PDF from bytes
         pdf = pdfplumber.open(io.BytesIO(pdf_bytes))
         pages_text = []
-        for page in pdf.pages[:5]:
-            text = page.extract_text()
-            if text:
-                pages_text.append(text)
-        pdf.close()
-        return '\n'.join(pages_text)[:MAX_TEXT_LENGTH]
-
-    try:
-        with concurrent.futures.ProcessPoolExecutor(max_workers=1) as ex:
-            future = ex.submit(_do_extract)
-            return future.result(timeout=30)  # 30s total for entire PDF
-    except concurrent.futures.TimeoutError:
-        logger.warning("PDF extraction timed out (30s) — skipping")
-        return ''
+        
+        # Extract text from first 5 pages only (balance speed vs coverage)
+        try:
+            for page_num, page in enumerate(pdf.pages[:5]):
+                try:
+                    text = page.extract_text()
+                    if text and len(text.strip()) > 10:  # Only use pages with meaningful content
+                        pages_text.append(text)
+                except Exception as page_err:
+                    logger.debug(f"Failed to extract page {page_num}: {page_err}")
+                    continue
+        finally:
+            pdf.close()
+        
+        result = '\n'.join(pages_text)[:MAX_TEXT_LENGTH]
+        if result:
+            logger.debug(f"PDF extraction successful: {len(result)} chars from {len(pages_text)} pages")
+        return result
+        
     except ImportError:
         logger.warning("pdfplumber not installed — cannot extract PDF text")
         return ''
     except Exception as e:
-        logger.warning("PDF extraction failed: %s", e)
+        logger.warning(f"PDF extraction failed: {e}")
         return ''
 
 
@@ -153,31 +234,50 @@ def extract_filing_content(url: str) -> str:
     Returns extracted text string (up to MAX_TEXT_LENGTH chars),
     or empty string if download/extraction fails or URL is not useful.
     """
+    if PARSER_ENGINE == 'modular':
+        return modular_extract_filing_content(url)
+    # Legacy logic
     if not url:
         return ''
-    
     lower_url = url.lower()
-    
     # Skip generic BSE/NSE pages — no downloadable content
     if 'corporates_act.html' in lower_url or 'corporate-filings-actions' in lower_url:
         return ''
-    
     data = _download(url)
     if not data:
         return ''
-    
+    # Known types
     if lower_url.endswith('.xml'):
         return _extract_xml_text(data)
     elif lower_url.endswith('.zip'):
         return _extract_from_zip(data)
     elif lower_url.endswith('.pdf'):
         return _extract_pdf_text(data)
-    else:
-        # Unknown type — try as text
-        try:
-            return data.decode('utf-8', errors='replace')[:MAX_TEXT_LENGTH]
-        except Exception:
-            return ''
+    # Fallback: try to extract all text and log schema
+    try:
+        text = data.decode('utf-8', errors='replace')
+        # Log unknown file type and a sample
+        logger.warning(f"Unknown file type for {url}. Sample: {text[:200].replace(chr(10), ' ')}")
+        _log_file_issue(url, 'unknown', 'unknown_file_type', f'Unknown file type', text[:200])
+        return text[:MAX_TEXT_LENGTH]
+    except Exception as e:
+        logger.warning(f"Unknown file type and failed to decode for {url}: {e}")
+        _log_file_issue(url, 'unknown', 'decode_error', str(e), '')
+        return ''
+
+# Register default parsers for modular engine
+def _default_xml_parser(data: bytes, url: str) -> str:
+    return _extract_xml_text(data)
+
+def _default_pdf_parser(data: bytes, url: str) -> str:
+    return _extract_pdf_text(data)
+
+def _default_zip_parser(data: bytes, url: str) -> str:
+    return _extract_from_zip(data)
+
+register_parser('.xml', _default_xml_parser)
+register_parser('.pdf', _default_pdf_parser)
+register_parser('.zip', _default_zip_parser)
 
 
 def parse_insider_trading_xbrl(url: str) -> Optional[dict]:
@@ -260,12 +360,22 @@ def parse_insider_trading_xbrl(url: str) -> Optional[dict]:
         result['insider_sells'] = 0
         result['insider_buy_quantity'] = quantity
         result['insider_sell_quantity'] = 0
-        result['insider_sentiment'] = 'BULLISH'
+        result['insider_buy_value'] = value
+        result['insider_sell_value'] = 0
+        # CEO/Chairman/MD/Promoter buys get BULLISH_CEO for the +10pt bonus in signal_scorer
+        cat_lower = category.lower()
+        is_key_person = any(kw in cat_lower for kw in [
+            'managing director', 'chief executive', 'ceo', 'cmd', 'chairman',
+            'chairperson', 'whole time', 'whole-time', 'executive director', 'promoter',
+        ])
+        result['insider_sentiment'] = 'BULLISH_CEO' if is_key_person else 'BULLISH'
     elif tx_lower == 'sell':
         result['insider_buys'] = 0
         result['insider_sells'] = 1
         result['insider_buy_quantity'] = 0
         result['insider_sell_quantity'] = quantity
+        result['insider_buy_value'] = 0
+        result['insider_sell_value'] = value
         result['insider_sentiment'] = 'BEARISH'
     else:
         # Pledge, Pledge Revocation, etc. — not a direct buy/sell
@@ -273,6 +383,8 @@ def parse_insider_trading_xbrl(url: str) -> Optional[dict]:
         result['insider_sells'] = 0
         result['insider_buy_quantity'] = 0
         result['insider_sell_quantity'] = 0
+        result['insider_buy_value'] = 0
+        result['insider_sell_value'] = 0
         result['insider_sentiment'] = tx_type.upper()
 
     return result
@@ -430,7 +542,8 @@ def parse_brsr_xbrl(url: str) -> Optional[dict]:
     if not url:
         return None
     lower_url = url.lower()
-    if '/xbrl/brsr_' not in lower_url:
+    # Matches: /xbrl/BRSR_...xml and /xbrl/COMPANY_BRSR_WebXMLFile...xml
+    if '/xbrl/brsr_' not in lower_url and '_brsr_' not in lower_url:
         return None
     if not lower_url.endswith('.xml'):
         return None
@@ -697,9 +810,11 @@ def parse_change_in_management_xbrl(url: str) -> Optional[dict]:
     """
     if not url:
         return None
-    if '/xbrl/cim_' not in url.lower():
+    lower = url.lower()
+    # Matches: /xbrl/CIM_...xml, /xbrl/CIMG_...CIM_WebXMLFile...xml
+    if '/xbrl/cim_' not in lower and '/xbrl/cimg_' not in lower:
         return None
-    if not url.lower().endswith('.xml'):
+    if not lower.endswith('.xml'):
         return None
 
     root = _download_and_parse_xbrl(url)
@@ -902,6 +1017,63 @@ def parse_capital_alteration_xbrl(url: str) -> Optional[dict]:
     return {'corporate_action': action}
 
 
+def parse_reg30_restructuring_xbrl(url: str) -> Optional[dict]:
+    """
+    Parse Regulation 30 Restructuring/M&A XBRL (REG30_Restructuring_WebXMLFile).
+    Covers: acquisitions, incorporations, follow-up updates.
+    Maps to: corporate_action.
+    """
+    if not url:
+        return None
+    lower = url.lower()
+    if 'reg30_restructuring' not in lower and 'regulation_30_restructuring' not in lower:
+        return None
+    if not lower.endswith('.xml'):
+        return None
+
+    root = _download_and_parse_xbrl(url)
+    if root is None:
+        return None
+
+    fields = _get_xbrl_tag_values(root)
+
+    # Determine event sub-type from filename / fields
+    action_parts = []
+
+    # Acquisition event
+    acq_amount = fields.get('AmountOfCashConsiderationForAcquisitionEvent', '')
+    acq_bg = fields.get('BriefBackgroundAboutTheEntityAcquiredInTermsOfProductsLineOfBusinessAcquired', '')
+    if acq_amount or acq_bg:
+        action_parts.append('Acquisition')
+        if acq_amount:
+            try:
+                amt = float(acq_amount)
+                if amt >= 10_000_000:
+                    action_parts.append('Rs %.0f Cr' % (amt / 10_000_000))
+            except ValueError:
+                pass
+
+    # Incorporation event
+    inc_amount = fields.get('AmountOfCashConsiderationForIncorporation', '')
+    inc_bg = fields.get('BriefBackgroundAboutTheEntityIncorporatedInTermsOfProductsOrLineOfBusiness', '')
+    if inc_amount or inc_bg:
+        action_parts.append('Subsidiary Incorporation')
+
+    # Follow-up update
+    update_type = fields.get('TypeOfUpdateToInitialAnnouncement', '')
+    other_updates = fields.get('OtherUpdates', '')
+    if update_type or other_updates:
+        action_parts.append('Restructuring Update')
+        if update_type:
+            action_parts.append(update_type)
+
+    if not action_parts:
+        # Generic REG30 restructuring
+        action_parts.append('Restructuring/M&A')
+
+    return {'corporate_action': '; '.join(dict.fromkeys(action_parts))}
+
+
 def parse_xbrl_structured_data(url: str) -> Optional[dict]:
     """
     Unified dispatcher: attempts to parse structured data from any known XBRL type.
@@ -924,6 +1096,11 @@ def parse_xbrl_structured_data(url: str) -> Optional[dict]:
     if not url:
         return None
 
+    lower_url = url.lower()
+    # Only XML files can contain XBRL structured data — skip PDFs, ZIPs, HTML pages
+    if not lower_url.endswith('.xml'):
+        return None
+
     # Try each parser — they check URL pattern internally and return None if no match
     parsers = [
         parse_insider_trading_xbrl,
@@ -938,6 +1115,7 @@ def parse_xbrl_structured_data(url: str) -> Optional[dict]:
         parse_statement_of_deviation_xbrl,
         parse_award_order_xbrl,
         parse_capital_alteration_xbrl,
+        parse_reg30_restructuring_xbrl,
     ]
 
     for parser in parsers:
@@ -948,4 +1126,73 @@ def parse_xbrl_structured_data(url: str) -> Optional[dict]:
         except Exception as e:
             logger.warning("Parser %s failed for %s: %s", parser.__name__, url, e)
 
-    return None
+    # Fallback: try to extract all tag names and text for XML, or log file type
+    data = _download(url)
+    if not data:
+        _log_file_issue(url, 'unknown', 'download_failed', 'Download failed', '')
+        return None
+    try:
+        text = data.decode('utf-8', errors='replace')
+        import xml.etree.ElementTree as ET
+        try:
+            root = ET.fromstring(text)
+            tags = set(elem.tag.split('}')[-1] if '}' in elem.tag else elem.tag for elem in root.iter())
+            logger.warning(f"Unknown XBRL/XML schema for {url}. Tags: {sorted(tags)}")
+            _log_file_issue(url, 'xml', 'unknown_schema', f'Unknown XML schema. Tags: {sorted(tags)}', text[:200])
+            # Return all tag text as a dict for later review
+            all_text = { (elem.tag.split('}')[-1] if '}' in elem.tag else elem.tag): (elem.text or '').strip() for elem in root.iter() if (elem.text or '').strip() }
+            return {"_raw_text": text[:MAX_TEXT_LENGTH], "_all_tags": sorted(tags), "_all_text": all_text}
+        except ET.ParseError:
+            # Check if it's a PDF (binary magic bytes %PDF)
+            if data[:4] == b'%PDF':
+                pdf_text = _extract_pdf_text(data)
+                if pdf_text:
+                    logger.info(f"Extracted PDF text ({len(pdf_text)} chars) from {url}")
+                    return {"_raw_text": pdf_text}
+            logger.warning(f"Unknown file type (not XML) for {url}. Sample: {text[:200].replace(chr(10), ' ')}")
+            _log_file_issue(url, 'unknown', 'not_xml', 'Not XML', text[:200])
+            return {"_raw_text": text[:MAX_TEXT_LENGTH]}
+    except Exception as e:
+        logger.warning(f"Unknown file type and failed to decode for {url}: {e}")
+        _log_file_issue(url, 'unknown', 'decode_error', str(e), '')
+        return None
+
+# ---------------------------------------------------------------------------
+# File Issue Logging
+# ---------------------------------------------------------------------------
+# ---------------------------------------------------------------------------
+# File Issue Logging (to database)
+# ---------------------------------------------------------------------------
+from database.models_sqlserver import SQLServerConnection, FileIssueModel
+_file_issue_db = None
+_logged_issues_cache: set = set()  # (url, issue_type) — cleared each sync cycle by main.py
+
+def _log_file_issue(url, file_type, issue_type, message, sample):
+    global _file_issue_db
+    # Deduplicate within one sync cycle — avoids double-logging the same URL/issue
+    # if it appears in multiple RSS feed items in the same run.
+    # download_failed is always logged so every failed attempt is recorded.
+
+def _log_file_issue(url, file_type, issue_type, message, sample):
+    global _file_issue_db
+    # Deduplicate within the same process session — avoids re-logging the same
+    # parse/schema issue on every sync cycle. download_failed is always logged
+    # so every 404 occurrence is recorded.
+    if issue_type != 'download_failed':
+        cache_key = (url, issue_type)
+        if cache_key in _logged_issues_cache:
+            return
+        _logged_issues_cache.add(cache_key)
+
+    if _file_issue_db is None:
+        try:
+            db = SQLServerConnection()
+            db.connect()
+            _file_issue_db = FileIssueModel(db)
+        except Exception as e:
+            logger.error(f"Failed to init FileIssueModel: {e}")
+            return
+    try:
+        _file_issue_db.log_issue(url, file_type, issue_type, message, sample)
+    except Exception as e:
+        logger.error(f"Failed to log file issue to DB: {e}")

@@ -14,64 +14,45 @@ Score range: 0-100
 import re
 from datetime import datetime, timedelta
 from typing import Tuple
+from config import (
+    FILING_RULES_CONFIG,
+    SAST_VALUE_TIERS,
+    BOARD_MEETING_BOOSTS,
+    BOARD_MEETING_KEY_AGENDA_CAP,
+    BOARD_MEETING_STANDARD_CAP,
+    BUYBACK_SCORES,
+    ORDER_WIN_SCORES,
+    PLEDGE_SCORES,
+    DIVIDEND_SCORES,
+    CREDIT_RATING_SCORES,
+    FINANCIAL_RESULTS_SCORES,
+    DIRECTOR_CHANGE_SCORES,
+    RUMOUR_SCORES,
+    FALLBACK_SCORES,
+    TIME_DECAY_TIERS,
+    TIME_DECAY_FLOOR,
+    TIME_DECAY_UNKNOWN,
+    RATING_FORMULA,
+)
 
 
-# Filing classification rules: (category, score, keywords_in_description, keywords_in_link)
-FILING_RULES = [
-    # Very High Value (80-100) — Direct investment impact
-    ("Insider Trading - Buy", 95, ["insider buy"], []),
-    ("Buyback", 85, ["buy-back", "buyback", "purpose:buy back"], []),
-    ("Stock Split/Bonus", 85, ["face value split", "sub-division", "purpose:bonus"], []),
-    ("IPO Filing", 80, ["filled adv for its ipo", "filled prosp for its ipo", "ipo"], []),
-
-    # High Value (60-79) — Strong investment signals
-    ("Financial Results", 75, ["period end date", "quarter ending", "financial result", "period ended"], ["financialresult"]),
-    ("Order Win", 75, ["order worth", "bagging/receiving order", "intimation of receipt of order"], []),
-    ("Promoter Pledge - Release", 70, ["release of pledge", "pledge released", "pledge revoked"], []),
-    ("Dividend", 70, ["dividend", "purpose:dividend"], []),
-    ("Shareholding Change", 65, ["financial year", "submission type"], ["shareholding"]),
-
-    # Negative signals — selling or pledging is bad
-    ("Insider Trading - Sell", 15, ["insider sell"], []),
-    ("Promoter Pledge", 30, ["encumbered", "promoter pledge", "name of promoter", "name of the promoter"], []),
-
-    # Medium Value (40-59) — Notable corporate activity
-    ("Board Meeting", 55, ["board meeting", "meeting date"], ["boardmeeting", "pibm"]),
-    ("Credit Rating", 55, ["credit rating"], []),
-    ("Analyst/Investor Meet", 50, ["analyst", "investor", "conference call", "earnings conference", "schedule of meet"], []),
-    ("Annual Report", 50, ["as on date"], ["annual_report"]),
-    ("Rumour Verification", 50, ["rumour verification"], []),
-    ("Product Recall", 50, ["product recall"], []),
-
-    # Low-Medium Value (30-49) — Corporate updates
-    ("Director Change", 40, ["director", "retirement of director", "appointment", "resignation"], []),
-    ("Subsidiary Update", 35, ["subsidiary", "dissolution", "wholly owned"], []),
-    ("Corporate Governance", 35, ["corporate governance"], ["corporate_governance"]),
-    ("Voting Results", 35, ["voting", "postal ballot", "resolution"], ["voting"]),
-    ("New Store/Expansion", 35, ["opening of a new", "expansion", "new retail"], []),
-    ("Land/Property", 35, ["sale of land", "completion of sale"], []),
-    ("Newspaper Publication", 30, ["newspaper", "publication", "public announcement", "corrigendum"], []),
-
-    # Low Value (10-29) — Routine/Compliance
-    ("Regulatory Certificate", 20, ["reg.", "certificate", "reg 74"], []),
-    ("Debt Interest Payment", 15, ["payment of interest", "debt/others"], []),
-    ("Debt Instrument Disclosure", 15, ["cp-ni-disclosure", "disclosure document"], []),
-    ("General Update", 15, ["as per attachment", "corporate announcement", "general update"], []),
-    ("Type of Security", 15, ["type of security"], []),
-    ("BRSR/Sustainability", 15, ["original submission date"], ["brsr"]),
-]
+# Filing classification rules — loaded from config for easy tuning
+FILING_RULES = FILING_RULES_CONFIG
 
 
 def _classify_sast(combined: str, link_lower: str, content_lower: str) -> Tuple[str, int]:
     """
-    Sub-classify SAST/Takeover filings by direction.
+    Sub-classify SAST/Takeover filings by direction and value.
     
     SAST filings can be positive (acquisition/open offer) or negative
     (disposal/selling). When filing_content is available (from downloaded
-    PDF/XML), we can detect direction from the actual document text.
+    PDF/XML), we can detect direction and transaction value.
     """
     # Use downloaded content for precise detection if available
     full_text = combined + " " + content_lower
+    
+    # --- Extract transaction value (in crores) ---
+    sast_value_cr = _extract_amount_crores(full_text)
     
     # --- Content-based detection (from downloaded PDFs) ---
     if content_lower:
@@ -98,14 +79,16 @@ def _classify_sast(combined: str, link_lower: str, content_lower: str) -> Tuple[
         if sell_score > buy_score:
             return "SAST - Disposal", 15
         elif buy_score > sell_score:
-            return "SAST - Acquisition", 80
+            base = _sast_value_score(sast_value_cr, is_buy=True)
+            return "SAST - Acquisition", base
     
     # --- Description-based detection (from RSS feed) ---
     positive_kw = ["open offer", "mandatory offer", "acquisition of",
                    "purchased", "increase in shareholding", "buy"]
     for kw in positive_kw:
         if kw in combined:
-            return "SAST - Acquisition", 80
+            base = _sast_value_score(sast_value_cr, is_buy=True)
+            return "SAST - Acquisition", base
 
     negative_kw = ["disposal", "dilution", "offload", "reduce",
                    "decrease in shareholding", "sold", "divestment"]
@@ -117,100 +100,162 @@ def _classify_sast(combined: str, link_lower: str, content_lower: str) -> Tuple[
     return "SAST/Takeover", 45
 
 
+def _extract_amount_crores(text: str) -> float:
+    """
+    Extract monetary amount from text and normalise to crores.
+    Handles: ₹500 crore, Rs. 1,200 Cr, INR 50 lakh, 2500000000 (raw rupees in XBRL)
+    Returns amount in crores, or 0 if not found.
+    """
+    patterns = [
+        # "Rs 500 crore" / "₹1,200 Cr" / "INR 50 crore"
+        r'(?:rs\.?|₹|inr)\s*([\d,.]+)\s*(crore|cr)',
+        # "Rs 50 lakh"
+        r'(?:rs\.?|₹|inr)\s*([\d,.]+)\s*(lakh|lac)',
+        # "worth Rs 500" (assume crores if > 100)
+        r'(?:worth|value|amount|consideration).*?(?:rs\.?|₹|inr)\s*([\d,.]+)',
+    ]
+    for pattern in patterns:
+        match = re.search(pattern, text, re.IGNORECASE)
+        if match:
+            try:
+                value = float(match.group(1).replace(',', ''))
+                groups = match.groups()
+                if len(groups) >= 2:
+                    unit = groups[1].lower()
+                    if unit in ('lakh', 'lac'):
+                        return value / 100  # lakh → crores
+                    return value  # already in crores
+                # No unit — if large number, likely rupees
+                if value > 10_00_00_000:  # > 10 Cr in rupees
+                    return value / 1_00_00_000
+                return value
+            except ValueError:
+                pass
+    return 0
+
+
+def _sast_value_score(value_cr: float, is_buy: bool) -> int:
+    """Score SAST transaction by value in crores."""
+    if not is_buy:
+        return SAST_VALUE_TIERS["disposal"]
+    if value_cr >= 1000:
+        return SAST_VALUE_TIERS["above_1000cr"]
+    elif value_cr >= 100:
+        return SAST_VALUE_TIERS["100_to_1000cr"]
+    elif value_cr >= 10:
+        return SAST_VALUE_TIERS["10_to_100cr"]
+    return SAST_VALUE_TIERS["default"]
+
+
 def _analyze_credit_rating(content_lower: str, base_score: int) -> Tuple[str, int]:
     """Detect upgrade/downgrade/reaffirmation and outlook from credit rating content."""
     if 'upgrade' in content_lower or 'upgraded' in content_lower:
-        return "Credit Rating - Upgrade", 80
+        return "Credit Rating - Upgrade", CREDIT_RATING_SCORES["upgrade"]
     if 'downgrade' in content_lower or 'downgraded' in content_lower:
-        return "Credit Rating - Downgrade", 25
+        return "Credit Rating - Downgrade", CREDIT_RATING_SCORES["downgrade"]
     if 'default' in content_lower and 'rating' in content_lower:
-        return "Credit Rating - Default", 15
+        return "Credit Rating - Default", CREDIT_RATING_SCORES["default"]
 
     has_reaffirm = 'reaffirm' in content_lower
     if has_reaffirm:
         if 'negative' in content_lower and 'outlook' in content_lower:
-            return "Credit Rating - Negative Outlook", 40
+            return "Credit Rating - Negative Outlook", CREDIT_RATING_SCORES["negative_outlook"]
         if 'positive' in content_lower and 'outlook' in content_lower:
-            return "Credit Rating - Positive Outlook", 70
+            return "Credit Rating - Positive Outlook", CREDIT_RATING_SCORES["positive_outlook"]
         if 'watch' in content_lower or 'under review' in content_lower:
-            return "Credit Rating - Under Watch", 50
-        return "Credit Rating - Reaffirmed", 58
+            return "Credit Rating - Under Watch", CREDIT_RATING_SCORES["under_watch"]
+        return "Credit Rating - Reaffirmed", CREDIT_RATING_SCORES["reaffirmed"]
 
     if 'withdrawn' in content_lower and 'rating' in content_lower:
-        return "Credit Rating - Withdrawn", 35
+        return "Credit Rating - Withdrawn", CREDIT_RATING_SCORES["withdrawn"]
     return "Credit Rating", base_score
 
 
 def _analyze_board_meeting(content_lower: str, base_score: int) -> Tuple[str, int]:
     """Detect high-impact agenda items in board meeting content."""
-    boost_keywords = {
-        'fund raising': 10, 'buyback': 15, 'buy-back': 15, 'buy back': 15,
-        'dividend': 10, 'bonus': 10, 'split': 10, 'preferential issue': 10,
-        'financial result': 5, 'acquisition': 10, 'merger': 10,
-        'rights issue': 10, 'qip': 10,
-    }
     best_boost = 0
-    for kw, boost in boost_keywords.items():
+    for kw, boost in BOARD_MEETING_BOOSTS.items():
         if kw in content_lower:
             best_boost = max(best_boost, boost)
 
     if best_boost >= 10:
-        return "Board Meeting - Key Agenda", min(base_score + best_boost, 80)
+        return "Board Meeting - Key Agenda", min(base_score + best_boost, BOARD_MEETING_KEY_AGENDA_CAP)
     if best_boost > 0:
-        return "Board Meeting", min(base_score + best_boost, 65)
+        return "Board Meeting", min(base_score + best_boost, BOARD_MEETING_STANDARD_CAP)
     return "Board Meeting", base_score
 
 
 def _analyze_buyback(content_lower: str, base_score: int) -> Tuple[str, int]:
-    """Check if buyback is actively executing (shares bought that day)."""
+    """Check if buyback is actively executing and factor in buyback size."""
+    # Detect active buying
+    active = False
     match = re.search(r'total\s*\(a\)\s*(\d[\d,]*)', content_lower)
     if match:
         bought_today = int(match.group(1).replace(',', ''))
         if bought_today > 0:
-            return "Buyback - Active", 90
-    return "Buyback", base_score
+            active = True
+
+    # Extract buyback size
+    buyback_cr = _extract_amount_crores(content_lower)
+
+    if active:
+        if buyback_cr >= 1000:
+            return "Buyback - Active Large", BUYBACK_SCORES["active_large"]
+        elif buyback_cr >= 100:
+            return "Buyback - Active", BUYBACK_SCORES["active_mid"]
+        return "Buyback - Active", BUYBACK_SCORES["active_default"]
+    else:
+        if buyback_cr >= 1000:
+            return "Buyback - Large", BUYBACK_SCORES["passive_large"]
+        elif buyback_cr >= 100:
+            return "Buyback - Mid", BUYBACK_SCORES["passive_mid"]
+        return "Buyback", base_score
 
 
 def _analyze_order_win(content_lower: str, base_score: int) -> Tuple[str, int]:
     """Extract order value and adjust score based on size."""
-    patterns = [
-        r'(?:rs\.?|₹|inr)\s*([\d,.]+)\s*(crore|cr|lakh|lac)',
-        r'order\s+(?:of|worth|value).*?(?:rs\.?|₹|inr)\s*([\d,.]+)\s*(crore|cr|lakh|lac)',
-    ]
-    for pattern in patterns:
-        match = re.search(pattern, content_lower)
-        if match:
-            try:
-                value = float(match.group(1).replace(',', ''))
-                unit = match.group(2).lower()
-                if unit in ('lakh', 'lac'):
-                    value = value / 100
-                if value >= 100:
-                    return "Order Win - Large", 90
-                elif value >= 10:
-                    return "Order Win", 80
-                else:
-                    return "Order Win - Small", 65
-            except ValueError:
-                pass
+    value_cr = _extract_amount_crores(content_lower)
+
+    if value_cr >= 1000:
+        return "Order Win - Very Large", ORDER_WIN_SCORES["above_1000cr"]
+    elif value_cr >= 100:
+        return "Order Win - Large", ORDER_WIN_SCORES["100_to_1000cr"]
+    elif value_cr >= 10:
+        return "Order Win", ORDER_WIN_SCORES["10_to_100cr"]
+    elif value_cr >= 1:
+        return "Order Win - Small", ORDER_WIN_SCORES["1_to_10cr"]
+    elif value_cr > 0:
+        return "Order Win - Minor", ORDER_WIN_SCORES["below_1cr"]
     return "Order Win", base_score
 
 
 def _analyze_promoter_pledge(content_lower: str, base_score: int) -> Tuple[str, int]:
-    """Detect pledge creation vs release vs non-disposal undertaking."""
+    """Detect pledge creation vs release vs NDU, with percentage-based severity."""
     if 'release' in content_lower and ('encumbrance' in content_lower or 'pledge' in content_lower):
-        return "Promoter Pledge - Release", 70
+        # Pledge release — positive. Larger release = more positive.
+        pct_match = re.search(r'(\d+\.?\d*)\s*%', content_lower)
+        if pct_match:
+            pct = float(pct_match.group(1))
+            if pct >= 20:
+                return "Promoter Pledge - Major Release", PLEDGE_SCORES["release_major"]
+            elif pct >= 5:
+                return "Promoter Pledge - Release", PLEDGE_SCORES["release_standard"]
+        return "Promoter Pledge - Release", PLEDGE_SCORES["release_default"]
 
     if 'non-disposal undertaking' in content_lower or 'non disposal undertaking' in content_lower:
-        return "Promoter Pledge - NDU", 40
+        return "Promoter Pledge - NDU", PLEDGE_SCORES["ndu"]
 
-    if 'creation' in content_lower:
+    if 'creation' in content_lower or 'encumbered' in content_lower:
         pct_match = re.search(r'(\d+\.?\d*)\s*%', content_lower)
         if pct_match:
             pct = float(pct_match.group(1))
             if pct > 50:
-                return "Promoter Pledge - High", 20
-        return "Promoter Pledge - Created", 25
+                return "Promoter Pledge - Very High", PLEDGE_SCORES["creation_very_high"]
+            elif pct > 20:
+                return "Promoter Pledge - High", PLEDGE_SCORES["creation_high"]
+            elif pct > 5:
+                return "Promoter Pledge - Moderate", PLEDGE_SCORES["creation_moderate"]
+        return "Promoter Pledge - Created", PLEDGE_SCORES["creation_default"]
 
     return "Promoter Pledge", base_score
 
@@ -226,36 +271,67 @@ def _analyze_financial_results(content_lower: str, base_score: int) -> Tuple[str
     neg_score = sum(1 for kw in negative if kw in content_lower)
 
     if neg_score > pos_score:
-        return "Financial Results - Loss/Decline", 55
+        return "Financial Results - Loss/Decline", FINANCIAL_RESULTS_SCORES["loss_decline"]
     if pos_score > neg_score:
-        return "Financial Results - Profit/Growth", 85
+        return "Financial Results - Profit/Growth", FINANCIAL_RESULTS_SCORES["profit_growth"]
     return "Financial Results", base_score
 
 
 def _analyze_dividend(content_lower: str, base_score: int) -> Tuple[str, int]:
-    """Detect dividend type and amount."""
-    if 'interim dividend' in content_lower:
-        return "Dividend - Interim", 72
-    if 'final dividend' in content_lower:
-        return "Dividend - Final", 72
+    """Detect dividend type and amount — higher dividends per share get better scores."""
+    # Extract dividend per share amount
+    div_per_share = 0
+    div_patterns = [
+        r'(?:dividend|per share|per equity share).*?(?:rs\.?|₹)\s*([\d,.]+)',
+        r'(?:rs\.?|₹)\s*([\d,.]+)\s*(?:per share|per equity)',
+        r'(\d+\.?\d*)\s*%.*?(?:face value|fv).*?(?:rs\.?|₹)\s*([\d,.]+)',
+    ]
+    for pattern in div_patterns:
+        match = re.search(pattern, content_lower)
+        if match:
+            try:
+                # Last group is the amount
+                div_per_share = float(match.group(match.lastindex).replace(',', ''))
+                break
+            except (ValueError, IndexError):
+                pass
+
+    # Determine dividend type
+    div_type = "Dividend"
     if 'special dividend' in content_lower:
-        return "Dividend - Special", 78
-    match = re.search(r'(?:dividend|per share).*?(?:rs\.?|₹)\s*([\d,.]+)', content_lower)
-    if match:
-        return "Dividend - Declared", 75
-    return "Dividend", base_score
+        div_type = "Dividend - Special"
+        base_score = DIVIDEND_SCORES["special_base"]
+    elif 'interim dividend' in content_lower:
+        div_type = "Dividend - Interim"
+        base_score = DIVIDEND_SCORES["interim_base"]
+    elif 'final dividend' in content_lower:
+        div_type = "Dividend - Final"
+        base_score = DIVIDEND_SCORES["final_base"]
+
+    # Adjust score based on per-share amount
+    cap = DIVIDEND_SCORES["cap"]
+    if div_per_share >= 50:
+        return f"{div_type} (₹{div_per_share:.0f}/sh)", min(base_score + DIVIDEND_SCORES["per_share_above_50"], cap)
+    elif div_per_share >= 20:
+        return f"{div_type} (₹{div_per_share:.0f}/sh)", min(base_score + DIVIDEND_SCORES["per_share_20_to_50"], cap)
+    elif div_per_share >= 5:
+        return f"{div_type} (₹{div_per_share:.0f}/sh)", min(base_score + DIVIDEND_SCORES["per_share_5_to_20"], cap)
+    elif div_per_share > 0:
+        return f"{div_type} (₹{div_per_share:.1f}/sh)", base_score
+
+    return div_type, base_score
 
 
 def _analyze_director_change(content_lower: str, base_score: int) -> Tuple[str, int]:
     """Detect resignation vs appointment of directors."""
     if 'open offer' in content_lower:
-        return "Director Change - Open Offer", 60
+        return "Director Change - Open Offer", DIRECTOR_CHANGE_SCORES["open_offer"]
     if 'resignation' in content_lower:
         if 'independent director' in content_lower or 'chairman' in content_lower:
-            return "Director Change - Key Resignation", 50
-        return "Director Change - Resignation", 42
+            return "Director Change - Key Resignation", DIRECTOR_CHANGE_SCORES["key_resignation"]
+        return "Director Change - Resignation", DIRECTOR_CHANGE_SCORES["resignation"]
     if 'appointment' in content_lower:
-        return "Director Change - Appointment", 42
+        return "Director Change - Appointment", DIRECTOR_CHANGE_SCORES["appointment"]
     return "Director Change", base_score
 
 
@@ -266,10 +342,21 @@ def _analyze_rumour(content_lower: str, base_score: int) -> Tuple[str, int]:
     confirm_kw = ['confirm', 'affirm', 'true', 'accurate']
 
     if any(kw in content_lower for kw in deny_kw):
-        return "Rumour - Denied", 45
+        return "Rumour - Denied", RUMOUR_SCORES["denied"]
     if any(kw in content_lower for kw in confirm_kw):
-        return "Rumour - Confirmed", 60
+        return "Rumour - Confirmed", RUMOUR_SCORES["confirmed"]
     return "Rumour Verification", base_score
+
+
+def _analyze_insider_trading(content_lower: str, base_score: int) -> Tuple[str, int]:
+    """Refine Insider Trading category from XBRL content when available."""
+    if 'transactiontype' in content_lower:
+        # XBRL present — check value of SecuritiesAcquiredOrDisposedTransactionType
+        if '>buy<' in content_lower or 'transactiontype>buy' in content_lower:
+            return "Insider Trading - Buy", 95
+        if '>sell<' in content_lower or 'transactiontype>sell' in content_lower:
+            return "Insider Trading - Sell", 15
+    return "Insider Trading", base_score
 
 
 def _adjust_by_content(category: str, score: int, content_lower: str) -> Tuple[str, int]:
@@ -290,6 +377,7 @@ def _adjust_by_content(category: str, score: int, content_lower: str) -> Tuple[s
         "Dividend": _analyze_dividend,
         "Director Change": _analyze_director_change,
         "Rumour Verification": _analyze_rumour,
+        "Insider Trading": _analyze_insider_trading,
     }
     analyzer = analyzers.get(category)
     if analyzer:
@@ -333,24 +421,18 @@ def classify_filing(title: str, description: str, link: str, content: str = '') 
     
     # Unclassified — check if there's any meaningful content
     if desc_lower.strip() and len(desc_lower.strip()) > 10:
-        return "Other Corporate", 25
+        return "Other Corporate", FALLBACK_SCORES["other_corporate"]
     
-    return "Unclassified", 10
+    return "Unclassified", FALLBACK_SCORES["unclassified"]
 
 
 def _time_decay(filing_date_str: str, now: datetime = None) -> float:
     """
     Calculate a decay multiplier (0.0 to 1.0) based on filing age.
-    
-    Decay tiers:
-      0-3 months:  1.0  (full value — fresh and actionable)
-      3-6 months:  0.75
-      6-12 months: 0.5
-      1-2 years:   0.25
-      2+ years:    0.05 (nearly worthless)
+    Tiers are defined in config.TIME_DECAY_TIERS.
     """
     if not filing_date_str:
-        return 0.5  # unknown date — moderate penalty
+        return TIME_DECAY_UNKNOWN
     now = now or datetime.now()
     try:
         # Handle various date formats
@@ -361,22 +443,17 @@ def _time_decay(filing_date_str: str, now: datetime = None) -> float:
             except ValueError:
                 continue
         else:
-            return 0.5
+            return TIME_DECAY_UNKNOWN
         
         age_days = (now - filing_dt).days
         if age_days < 0:
             return 1.0
-        if age_days <= 90:
-            return 1.0
-        if age_days <= 180:
-            return 0.75
-        if age_days <= 365:
-            return 0.5
-        if age_days <= 730:
-            return 0.25
-        return 0.05
+        for max_days, multiplier in TIME_DECAY_TIERS:
+            if age_days <= max_days:
+                return multiplier
+        return TIME_DECAY_FLOOR
     except Exception:
-        return 0.5
+        return TIME_DECAY_UNKNOWN
 
 
 def calculate_stock_rating(entries: list) -> dict:
@@ -407,6 +484,7 @@ def calculate_stock_rating(entries: list) -> dict:
     scored_entries = []
     categories = {}
     high_value_count = 0
+    hv_threshold = RATING_FORMULA["high_value_threshold"]
     
     for entry in entries:
         cat, raw_score = classify_filing(
@@ -420,18 +498,18 @@ def calculate_stock_rating(entries: list) -> dict:
         
         scored_entries.append(effective_score)
         categories[cat] = categories.get(cat, 0) + 1
-        if effective_score >= 60:
+        if effective_score >= hv_threshold:
             high_value_count += 1
     
     # Rating formula:
-    # 1. Weighted average of top effective scores (top 5)
+    # 1. Weighted average of top effective scores
     sorted_scores = sorted(scored_entries, reverse=True)
-    top_n = min(5, len(sorted_scores))
-    weights = [3, 2.5, 2, 1.5, 1][:top_n]
+    top_n = min(RATING_FORMULA["top_n"], len(sorted_scores))
+    weights = RATING_FORMULA["weights"][:top_n]
     weighted_sum = sum(s * w for s, w in zip(sorted_scores[:top_n], weights))
     weighted_avg = weighted_sum / sum(weights[:top_n])
     
-    # 2. Diversity bonus: distinct high-value categories (effective score >= 60)
+    # 2. Diversity bonus: distinct high-value categories
     high_cats = set()
     for entry in entries:
         cat, raw_score = classify_filing(
@@ -441,16 +519,22 @@ def calculate_stock_rating(entries: list) -> dict:
             entry.get('filing_content', '')
         )
         decay = _time_decay(entry.get('fetch_timestamp', ''), now)
-        if raw_score * decay >= 60:
+        if raw_score * decay >= hv_threshold:
             high_cats.add(cat)
-    diversity_bonus = min(len(high_cats) * 3, 15)
+    diversity_bonus = min(
+        len(high_cats) * RATING_FORMULA["diversity_bonus_per_category"],
+        RATING_FORMULA["diversity_bonus_max"],
+    )
     
-    # 3. Volume bonus: only count recent filings (< 1 year old)
+    # 3. Volume bonus: only count recent filings
     recent_count = sum(
         1 for e in entries
-        if _time_decay(e.get('fetch_timestamp', ''), now) >= 0.5
+        if _time_decay(e.get('fetch_timestamp', ''), now) >= RATING_FORMULA["recent_decay_threshold"]
     )
-    volume_bonus = min(recent_count * 0.5, 10)
+    volume_bonus = min(
+        recent_count * RATING_FORMULA["volume_bonus_per_filing"],
+        RATING_FORMULA["volume_bonus_max"],
+    )
     
     # Final rating (capped at 100)
     rating_score = min(round(weighted_avg + diversity_bonus + volume_bonus, 1), 100)

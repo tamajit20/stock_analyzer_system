@@ -74,7 +74,7 @@ class DuplicateDetector:
 
             cursor = db_model.db.execute(sql, params)
             result = cursor.fetchone()
-            count = result["count"] if result else 0
+            count = result[0] if result else 0
 
             if count > 0:
                 logger.debug(f"Duplicate detected in database: {data}")

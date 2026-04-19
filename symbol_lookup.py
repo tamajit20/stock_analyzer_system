@@ -9,6 +9,7 @@ import re
 import logging
 from pathlib import Path
 from typing import Optional, Dict
+from difflib import SequenceMatcher
 
 logger = logging.getLogger(__name__)
 
@@ -132,8 +133,12 @@ class SymbolLookup:
         shortened = [w for w in words if w not in words_to_remove]
         return ' '.join(shortened) if shortened else name
 
-    def lookup(self, title: str) -> Optional[str]:
+    def lookup(self, title: str, fuzzy: bool = False) -> Optional[str]:
         """Look up NSE symbol for a company name/RSS title.
+        
+        Args:
+            title: Company name or RSS title to match
+            fuzzy: If True, use fuzzy matching for partial matches (slower)
         
         Returns the NSE trading symbol or None if not found.
         """
@@ -158,15 +163,18 @@ class SymbolLookup:
         if short in self._partial:
             return self._partial[short]
 
-        # 4. Try word-based matching (all words of shorter name present in longer)
-        norm_words = set(norm.split())
-        if len(norm_words) >= 2:
+        # 4. Fuzzy matching (only if requested, as it's slower)
+        if fuzzy and len(norm) >= 4:
+            best_match = None
+            best_ratio = 0.65  # Minimum similarity threshold
             for nse_name, symbol in self._exact.items():
-                nse_words = set(nse_name.split())
-                # If the smaller set is a subset of the larger
-                smaller, larger = (norm_words, nse_words) if len(norm_words) <= len(nse_words) else (nse_words, norm_words)
-                if len(smaller) >= 2 and smaller.issubset(larger):
-                    return symbol
+                ratio = SequenceMatcher(None, norm, nse_name).ratio()
+                if ratio > best_ratio:
+                    best_ratio = ratio
+                    best_match = symbol
+            if best_match:
+                logger.debug(f"Fuzzy match '{title}' -> {best_match} (ratio: {best_ratio:.2f})")
+                return best_match
 
         return None
 

@@ -36,6 +36,11 @@ def setup_logging(name: str = "stock_analyzer") -> logging.Logger:
         logger.addHandler(file_handler)
 
     logger.info(f"Logging initialized: {name}")
+
+    # Suppress noisy pdfminer/fonttools warnings that flood output during PDF extraction
+    logging.getLogger('pdfminer').setLevel(logging.ERROR)
+    logging.getLogger('pdfplumber').setLevel(logging.ERROR)
+
     return logger
 
 
