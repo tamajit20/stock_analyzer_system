@@ -25,7 +25,7 @@ def _fmt_ist(dt) -> str:
         return ''
     if isinstance(dt, datetime):
         if dt.tzinfo is None:
-            # Assume naive datetimes from the DB are already IST (stored via datetime.now() on IST machine)
+            # Naive datetimes from DB are stored as IST
             dt = dt.replace(tzinfo=IST_TZ)
         else:
             dt = dt.astimezone(IST_TZ)
@@ -105,6 +105,27 @@ LOG_DIR = BASE_DIR / "logs"
 # ============================================================================
 # UTILITY FUNCTIONS
 # ============================================================================
+
+def ensure_notifications_table():
+    """Create notification_history table if it doesn't exist"""
+    try:
+        conn = get_db_connection()
+        cursor = conn.cursor()
+        cursor.execute("""
+            IF NOT EXISTS (SELECT * FROM sys.tables WHERE name = 'notification_history')
+            CREATE TABLE notification_history (
+                id INT PRIMARY KEY IDENTITY(1,1),
+                title NVARCHAR(255) NOT NULL,
+                message NVARCHAR(1000) NOT NULL,
+                notif_type NVARCHAR(50) DEFAULT 'info',
+                created_at DATETIME2 DEFAULT SYSDATETIME()
+            )
+        """)
+        conn.commit()
+        conn.close()
+        logger.info("notification_history table ensured")
+    except Exception as e:
+        logger.error(f"Error ensuring notification_history table: {e}")
 
 def get_db_connection():
     """Get SQL Server database connection"""
@@ -245,7 +266,7 @@ def get_top_stocks(page: int = 1, per_page: int = 50, search: str = '') -> Dict:
                 'title': row['title'] or '',
                 'description': row['description'] or '',
                 'link': row['link'] or '',
-                'fetch_timestamp': _fmt_ist(row['fetch_timestamp']),
+                'fetch_timestamp': row['fetch_timestamp'],  # keep raw datetime for time decay calculation
                 'filing_content': row['filing_content'] or '',
             })
             src = (row['data_source'] or '').upper()
@@ -469,17 +490,17 @@ def get_file_stats(page: int = 1, per_page: int = 50, search: str = '') -> Dict:
         if search:
             like = f'%{search}%'
             cursor.execute("""
-                SELECT file_path, file_hash, processing_status, last_modified, created_at
+                SELECT file_path, processing_status, last_sync_time, last_processed_time, created_at
                 FROM file_manifest
                 WHERE file_path LIKE ? OR processing_status LIKE ?
-                ORDER BY last_modified DESC
+                ORDER BY COALESCE(last_sync_time, created_at) DESC
                 OFFSET ? ROWS FETCH NEXT ? ROWS ONLY
             """, (like, like, offset, per_page))
         else:
             cursor.execute("""
-                SELECT file_path, file_hash, processing_status, last_modified, created_at
+                SELECT file_path, processing_status, last_sync_time, last_processed_time, created_at
                 FROM file_manifest
-                ORDER BY last_modified DESC
+                ORDER BY COALESCE(last_sync_time, created_at) DESC
                 OFFSET ? ROWS FETCH NEXT ? ROWS ONLY
             """, (offset, per_page))
         
@@ -489,7 +510,7 @@ def get_file_stats(page: int = 1, per_page: int = 50, search: str = '') -> Dict:
             files.append({
                 'file': path.split('/')[-1] if '/' in path else path.split('\\')[-1] if '\\' in path else path,
                 'status': row['processing_status'] or '',
-                'last_modified': _fmt_ist(row['last_modified']),
+                'last_modified': _fmt_ist(row['last_sync_time'] or row['last_processed_time']),
                 'created_at': _fmt_ist(row['created_at'])
             })
         
@@ -613,6 +634,79 @@ def api_alerts():
     """API endpoint for recent alerts"""
     alerts = get_alerts_history()
     return jsonify({'alerts': alerts})
+
+@app.route('/api/notifications', methods=['GET'])
+def api_notifications_get():
+    """Get notification history from DB"""
+    try:
+        limit = min(int(request.args.get('limit', 100)), 500)
+        conn = get_db_connection()
+        cursor = conn.cursor()
+        cursor.execute("""
+            SELECT TOP (?) id, title, message, notif_type, created_at
+            FROM notification_history
+            ORDER BY created_at DESC
+        """, (limit,))
+        notifications = []
+        for row in _rows_to_dicts(cursor):
+            notifications.append({
+                'id': row['id'],
+                'title': row['title'],
+                'message': row['message'],
+                'type': row['notif_type'],
+                'time': _fmt_ist(row['created_at']),
+                'timestamp': row['created_at'].isoformat() if row['created_at'] else ''
+            })
+        conn.close()
+        return jsonify({'notifications': notifications, 'total': len(notifications)})
+    except Exception as e:
+        logger.error(f"Error fetching notifications: {e}")
+        return jsonify({'notifications': [], 'total': 0})
+
+@app.route('/api/notifications', methods=['POST'])
+def api_notifications_post():
+    """Save a notification to DB (skips if identical title+message exists within last hour)"""
+    try:
+        data = request.get_json()
+        if not data or not data.get('title') or not data.get('message'):
+            return jsonify({'error': 'title and message required'}), 400
+        title = str(data['title'])[:255]
+        message = str(data['message'])[:1000]
+        notif_type = str(data.get('type', 'info'))[:50]
+        conn = get_db_connection()
+        cursor = conn.cursor()
+        # Deduplicate: skip if same title+message exists within last 6 hours
+        cursor.execute("""
+            SELECT COUNT(*) FROM notification_history
+            WHERE title = ? AND message = ? AND created_at >= DATEADD(hour, -6, SYSDATETIME())
+        """, (title, message))
+        if cursor.fetchone()[0] > 0:
+            conn.close()
+            return jsonify({'status': 'duplicate_skipped'})
+        cursor.execute("""
+            INSERT INTO notification_history (title, message, notif_type)
+            VALUES (?, ?, ?)
+        """, (title, message, notif_type))
+        conn.commit()
+        conn.close()
+        return jsonify({'status': 'ok'})
+    except Exception as e:
+        logger.error(f"Error saving notification: {e}")
+        return jsonify({'error': str(e)}), 500
+
+@app.route('/api/notifications', methods=['DELETE'])
+def api_notifications_delete():
+    """Clear all notifications"""
+    try:
+        conn = get_db_connection()
+        cursor = conn.cursor()
+        cursor.execute("DELETE FROM notification_history")
+        conn.commit()
+        conn.close()
+        return jsonify({'status': 'ok'})
+    except Exception as e:
+        logger.error(f"Error clearing notifications: {e}")
+        return jsonify({'error': str(e)}), 500
 
 @app.route('/api/timeline/<symbol>')
 def api_timeline(symbol):
@@ -813,7 +907,7 @@ def api_health():
         pass
     return jsonify({
         'status': 'healthy' if db_ok else 'degraded',
-        'timestamp': _fmt_ist(datetime.now()),
+        'timestamp': _fmt_ist(datetime.now(IST_TZ)),
         'database': db_ok
     })
 
@@ -836,6 +930,7 @@ def server_error(error):
 # ============================================================================
 
 if __name__ == '__main__':
+    ensure_notifications_table()
     print("\n" + "="*60)
     print("Stock Analyzer - Web Dashboard")
     print("="*60)

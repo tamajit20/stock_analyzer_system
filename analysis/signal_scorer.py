@@ -6,7 +6,11 @@ Uses both real-time snapshots (raw_5min_snapshots) and historical archives
 """
 
 from typing import Dict, List, Optional, Tuple
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
+
+_IST = timezone(timedelta(hours=5, minutes=30))
+def _now_ist(): return datetime.now(_IST).replace(tzinfo=None)
+
 from database.models import (
     DatabaseConnection,
     SnapshotModel,
@@ -442,7 +446,7 @@ class SignalScorer:
             # 30-day and 60-day context from archive_daily
             if daily_history:
                 last_30 = [d for d in daily_history
-                           if d.get("date") and (datetime.now().date() -
+                           if d.get("date") and (_now_ist().date() -
                                (d["date"] if hasattr(d["date"], 'year') else datetime.strptime(str(d["date"]), "%Y-%m-%d").date())).days <= 30]
                 last_60 = daily_history  # already filtered to 60 days
 

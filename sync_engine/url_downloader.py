@@ -6,8 +6,11 @@ Downloads files from remote URLs and saves them locally for processing
 import requests
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 import logging
+
+_IST = timezone(timedelta(hours=5, minutes=30))
+def _now_ist(): return datetime.now(_IST).replace(tzinfo=None)
 import hashlib
 import os
 
@@ -59,7 +62,7 @@ class URLDownloader:
             if not filename:
                 filename = url.split("/")[-1].split("?")[0]
                 if not filename or "." not in filename:
-                    filename = f"download_{datetime.now().strftime('%Y%m%d_%H%M%S')}.xml"
+                    filename = f"download_{_now_ist().strftime('%Y%m%d_%H%M%S')}.xml"
 
             file_path = self.download_dir / filename
 
@@ -188,7 +191,7 @@ class URLDownloader:
             days: Delete files older than this many days
         """
         try:
-            current_time = datetime.now().timestamp()
+            current_time = _now_ist().timestamp()
             cutoff_time = current_time - (days * 86400)
             deleted_count = 0
 
@@ -264,7 +267,7 @@ class URLDownloadScheduler:
             
             self.download_count += 1
             stats["cycle_number"] = self.download_count
-            stats["timestamp"] = datetime.now().isoformat()
+            stats["timestamp"] = _now_ist().isoformat()
             
             logger.info(f"Download cycle complete: {stats['successful']} successful, {stats['failed']} failed")
             return stats
@@ -314,7 +317,7 @@ class URLListManager:
             "url": url,
             "name": name or url,
             "filename": filename,
-            "added_at": datetime.now().isoformat()
+            "added_at": _now_ist().isoformat()
         }
         self.urls.append(url_config)
         logger.debug(f"Added URL: {name or url}")

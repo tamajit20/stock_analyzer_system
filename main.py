@@ -9,8 +9,12 @@ import ssl
 import urllib.request
 import urllib.error
 from pathlib import Path
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from typing import Dict
+
+# IST = UTC+5:30
+_IST = timezone(timedelta(hours=5, minutes=30))
+def _now_ist(): return datetime.now(_IST).replace(tzinfo=None)
 
 # Add project to path
 sys.path.insert(0, str(Path(__file__).parent))
@@ -39,7 +43,7 @@ from database.models_sqlserver import (
 from sync_engine.file_sync import FileSyncEngine, FileSyncStats
 from sync_engine.file_archive import FileArchiveManager
 from sync_engine.deduplicator import DeduplicationEngine, DuplicationStats
-from parsers.rss_parser import RSSParser
+from parsers.rss_parser import RSSParser, DataExtractor
 from filing_scorer import classify_filing
 from filing_downloader import extract_filing_content, parse_xbrl_structured_data, _logged_issues_cache
 from analysis.signal_scorer import SignalScorer, SignalClassifier, SignalExplainer
@@ -180,7 +184,7 @@ class StockAnalyzerApp:
 
             cycle_stats = {
                 "cycle_number": self.sync_cycle_count,
-                "start_time": datetime.now(),
+                "start_time": _now_ist(),
                 "files_synced": 0,
                 "records_processed": 0,
                 "signals_generated": 0,
@@ -328,6 +332,7 @@ class StockAnalyzerApp:
                         if structured_data:
                             for col in ('insider_buys', 'insider_sells',
                                         'insider_buy_quantity', 'insider_sell_quantity',
+                                        'insider_buy_value', 'insider_sell_value',
                                         'insider_sentiment',
                                         'promoter_holding_percent', 'fii_holding_percent',
                                         'dii_holding_percent',
@@ -338,10 +343,22 @@ class StockAnalyzerApp:
                                 if col in structured_data:
                                     snapshot_kwargs[col] = structured_data[col]
 
+                        # Fallback: extract corporate actions from description
+                        # text when XBRL didn't produce corporate_action or
+                        # dividend data (BSE descriptions often mention these).
+                        if not snapshot_kwargs.get('corporate_action') and not snapshot_kwargs.get('dividend_announced'):
+                            desc = record.get("description", "")
+                            if desc:
+                                ca_data = DataExtractor.extract_corporate_action_data(desc)
+                                if ca_data.get('corporate_action'):
+                                    snapshot_kwargs['corporate_action'] = ca_data['corporate_action']
+                                if ca_data.get('dividend_announced'):
+                                    snapshot_kwargs['dividend_announced'] = ca_data['dividend_announced']
+
                         # Store snapshot (returns -1 if duplicate)
                         row_id = snapshot_model.add_snapshot(
                             symbol=symbol,
-                            fetch_timestamp=record.get("pub_date", datetime.now()),
+                            fetch_timestamp=record.get("pub_date", _now_ist()),
                             **snapshot_kwargs,
                         )
                         if row_id == -1:
@@ -362,7 +379,7 @@ class StockAnalyzerApp:
                             title=record.get("title", ""),
                             link=record.get("link", ""),
                             description=record.get("description", ""),
-                            pub_date=record.get("pub_date", datetime.now()),
+                            pub_date=record.get("pub_date", _now_ist()),
                             source_file=record.get("_source_file", ""),
                             data_source=record.get("_exchange", "RSS"),
                             filing_category=filing_cat,
@@ -452,7 +469,7 @@ class StockAnalyzerApp:
             timer.mark_checkpoint("cleanup")
 
             timer.end_cycle()
-            cycle_stats["end_time"] = datetime.now()
+            cycle_stats["end_time"] = _now_ist()
             cycle_stats["duration_seconds"] = timer.get_cycle_time()
 
             logger.info(timer.get_report())

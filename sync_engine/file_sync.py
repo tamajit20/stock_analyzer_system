@@ -6,8 +6,11 @@ Detects file changes, tracks positions for incremental processing
 import hashlib
 from pathlib import Path
 from typing import Dict, List, Tuple, Optional
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 import logging
+
+_IST = timezone(timedelta(hours=5, minutes=30))
+def _now_ist(): return datetime.now(_IST).replace(tzinfo=None)
 
 from database.models import DatabaseConnection, FileManifestModel
 
@@ -182,7 +185,7 @@ class FileSyncEngine:
             "updated_files": [],
             "unchanged_files": [],
             "total_records_extracted": 0,
-            "start_time": datetime.now(),
+            "start_time": _now_ist(),
         }
 
         try:
@@ -221,7 +224,7 @@ class FileSyncEngine:
                     elif status == "UNCHANGED":
                         results["unchanged_files"].append(file_path.name)
 
-            results["end_time"] = datetime.now()
+            results["end_time"] = _now_ist()
             results["duration_seconds"] = (
                 results["end_time"] - results["start_time"]
             ).total_seconds()

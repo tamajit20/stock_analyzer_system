@@ -6,8 +6,11 @@ Moves processed files to archive folder and manages file lifecycle
 import shutil
 from pathlib import Path
 from typing import Dict, List, Tuple, Optional
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 import logging
+
+_IST = timezone(timedelta(hours=5, minutes=30))
+def _now_ist(): return datetime.now(_IST).replace(tzinfo=None)
 
 from database.models import DatabaseConnection, FileManifestModel
 
@@ -66,7 +69,7 @@ class FileArchiveManager:
                 archive_subdir = self.archive_failed_dir / source_folder
             else:
                 # Archive by date: YYYY/MM/DD/<source_folder>
-                today = datetime.now()
+                today = _now_ist()
                 archive_subdir = (
                     self.archive_by_date_dir /
                     today.strftime("%Y") /
@@ -78,7 +81,7 @@ class FileArchiveManager:
             archive_subdir.mkdir(parents=True, exist_ok=True)
 
             # Add timestamp to filename to avoid conflicts
-            timestamp = datetime.now().strftime("%H%M%S")
+            timestamp = _now_ist().strftime("%H%M%S")
             file_stem = file_path.stem
             file_suffix = file_path.suffix
             archive_filename = f"{file_stem}_{timestamp}{file_suffix}"
@@ -161,7 +164,7 @@ class FileArchiveManager:
             Number of files deleted
         """
         try:
-            current_time = datetime.now()
+            current_time = _now_ist()
             cutoff_time = current_time - timedelta(days=days)
             deleted_count = 0
 
@@ -254,7 +257,7 @@ class FileArchiveManager:
             List of archived files with metadata
         """
         try:
-            cutoff_time = datetime.now() - timedelta(days=days)
+            cutoff_time = _now_ist() - timedelta(days=days)
             archived_files = []
 
             for file_path in self.archive_by_date_dir.rglob("*"):

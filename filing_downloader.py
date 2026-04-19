@@ -829,12 +829,27 @@ def parse_change_in_management_xbrl(url: str) -> Optional[dict]:
         tag = elem.tag.split('}')[-1] if '}' in elem.tag else elem.tag
         val = (elem.text or '').strip().lower()
 
+        # Original CIM schema uses ReasonOfChange
         if tag == 'ReasonOfChange':
             if 'appointment' in val:
                 appointments += 1
             elif 'resignation' in val:
                 resignations += 1
             elif 'removal' in val or 'cessation' in val:
+                removals += 1
+
+        # Newer CIMG schema uses CategoryForChange / CategoryOfCessation
+        if tag == 'CategoryForChange':
+            if 'appointment' in val:
+                appointments += 1
+            elif 'resignation' in val:
+                resignations += 1
+            elif 'removal' in val or 'cessation' in val:
+                removals += 1
+        if tag == 'CategoryOfCessation':
+            if 'resignation' in val:
+                resignations += 1
+            elif 'removal' in val or 'death' in val or 'cessation' in val:
                 removals += 1
 
     if appointments == 0 and resignations == 0 and removals == 0:
@@ -852,44 +867,198 @@ def parse_change_in_management_xbrl(url: str) -> Optional[dict]:
 
 def parse_secretarial_compliance_xbrl(url: str) -> Optional[dict]:
     """
-    Parse Secretarial Compliance Report (SCR) XBRL.
-    Extracts: compliance observations, regulatory actions.
+    Parse Secretarial Compliance Report (SCR) / Annual Secretarial Compliance
+    Report (ASCR) XBRL.  Both use the same ``in-capmkt`` XBRL taxonomy from BSE/NSE.
+
+    Extracts per-regulation compliance, auditor observations, SEBI enforcement
+    actions, board-evaluation status, RPT approval, insider-trading compliance,
+    director disqualification, and more.
+
     Maps to: regulatory_violations, governance_score.
     """
     if not url:
         return None
-    if '/xbrl/scr_' not in url.lower():
+    lower_url = url.lower()
+    # Accept SCR and ASCR XBRL URLs from NSE
+    if '/xbrl/scr_' not in lower_url and '/xbrl/ascr_' not in lower_url:
         return None
-    if not url.lower().endswith('.xml'):
+    if not lower_url.endswith('.xml'):
         return None
 
     root = _download_and_parse_xbrl(url)
     if root is None:
         return None
 
-    fields = _get_xbrl_tag_values(root)
+    # ------- collect tag→value (simple) and (tag, contextRef)→value ---------
+    fields = {}          # tag → last value (simple)
+    fields_ctx = {}      # (tag, contextRef) → value
+    for elem in root.iter():
+        tag = elem.tag.split('}')[-1] if '}' in elem.tag else elem.tag
+        val = (elem.text or '').strip()
+        ctx = elem.attrib.get('contextRef', '')
+        if val:
+            fields[tag] = val
+            if ctx:
+                fields_ctx[(tag, ctx)] = val
 
-    has_observations = fields.get(
-        'WhetherAnyObservationsReportedByTheSecretarialAuditor', 'false'
-    ).lower() in ('true', 'yes')
+    # ------- helper to read a boolean field ---------------------------------
+    def _bool(tag: str, default: str = 'false') -> bool:
+        val = fields.get(tag, default).lower()
+        # 'na' means "not applicable" — treat as neutral (same as default)
+        if val == 'na':
+            val = default.lower()
+        return val in ('true', 'yes')
 
-    action_taken = fields.get(
-        'AnyActionStakenAgainstTheListedEntityItsPromotersDirectorsItsMaterialSubsidiariesEitherBySEBIOrByStockExchangesIncludingUnderTheStandardOperatingProceduresIssuedBySEBIThroughVariousCirculars',
-        'false'
-    ).lower() in ('true', 'yes')
-
-    proper_records = fields.get(
+    # =================== 1. Core flags ======================================
+    has_observations = _bool(
+        'WhetherAnyObservationsReportedByTheSecretarialAuditor')
+    action_taken = _bool(
+        'AnyActionStakenAgainstTheListedEntityItsPromotersDirectorsItsMaterialSubsidiariesEitherBySEBIOrByStockExchangesIncludingUnderTheStandardOperatingProceduresIssuedBySEBIThroughVariousCirculars')
+    proper_records = _bool(
         'WhetherTheListedEntityHasMaintainedProperRecordsUnderTheProvisionsOfTheAboveRegulationsAndCircularsGuidelinesIssuedThereunderInSofarAsItAppearsFromMyOurExaminationOfThoseRecords',
-        'true'
-    ).lower() in ('true', 'yes')
+        default='true')
+    prev_observations = _bool('IsthereAnyObservationMadeInThePreviousReport')
 
-    policies_ok = fields.get(
+    # =================== 2. Per-regulation compliance =======================
+    # Contexts OneExpenses1I..7I map to 7 SEBI regulations.
+    # If ApplicabilityDuringThePeriodUnderReview=true AND Observation=true,
+    # the company has a compliance observation for that regulation.
+    regulation_observations = 0
+    applicable_regulations = 0
+    for i in range(1, 20):  # generous range; most have 7 + dynamic entries
+        ctx_id = f'OneExpenses{i}I'
+        applicable = fields_ctx.get(
+            ('ApplicabilityDuringThePeriodUnderReview', ctx_id), 'false'
+        ).lower() in ('true', 'yes')
+        observation = fields_ctx.get(
+            ('Observation', ctx_id), 'false'
+        ).lower() in ('true', 'yes')
+        if applicable:
+            applicable_regulations += 1
+            if observation:
+                regulation_observations += 1
+    # Also check dynamic "DYN" contexts (other regulations)
+    for (tag, ctx), val in fields_ctx.items():
+        if tag == 'Observation' and 'DYN' in ctx:
+            if val.lower() in ('true', 'yes'):
+                regulation_observations += 1
+        if tag == 'ApplicabilityDuringThePeriodUnderReview' and 'DYN' in ctx:
+            if val.lower() in ('true', 'yes'):
+                applicable_regulations += 1
+
+    # =================== 3. Governance affirmations =========================
+    policies_adopted = _bool(
         'WhetherAllApplicablePoliciesUnderSEBIRegulationsAreAdoptedWithTheApprovalOfBoardOfDirectorsOfTheListedEntities',
-        'yes'
-    ).lower() in ('true', 'yes')
+        default='yes')
+    policies_conformity = _bool(
+        'WhetherAllThePoliciesAreInConformityWithSEBIRegulationsAndHasBeenReviewedAndTimelyUpdated',
+        default='yes')
+    secretarial_standards = _bool(
+        'WhetherTheCompliancesOfTheListedEntityAreInAccordanceWithTheApplicableSecretarialStandards',
+        default='yes')
+    functional_website = _bool(
+        'WhetherTheListedEntityIsMaintainingAFunctionalWebsite',
+        default='yes')
+    timely_disclosures = _bool(
+        'WhetherTimelyDisseminationOfTheDocumentsOrInformationUnderASeparateSectionOnTheWebsite',
+        default='yes')
+    reg30_disclosures = _bool(
+        'WhetherTheListedEntityHasProvidedAllTheRequiredDisclosureUnderREG30AlongWithScheduleIIIOfSEBILODRWithinTheTimeLimitsPrescribed',
+        default='yes')
+    board_evaluation = _bool(
+        'WhetherTheListedEntityHasConductedPerformanceEvaluationOfTheBoardIndependentDirectorsAndTheCommitteesAtStartOfEveryFinancialYear',
+        default='yes')
+    rpt_approval = _bool(
+        'WhetherTheListedEntityHasObtainedPriorApprovalOfAuditCommitteeForAllRelatedPartyTransactions',
+        default='yes')
+    insider_compliance = _bool(
+        'WhetherTheListedEntityIsInComplianceWithSubRegulations5And6OfRegulations3UnderSEBIProhibitionOfInsiderTradingRegulations2015',
+        default='yes')
+    director_disqualified = _bool(
+        'WhetherTheDirectorOfTheCompanyDisqualifiedUnderSection164OfCompaniesAct2013',
+        default='yes')
+    records_preservation = _bool(
+        'WhetherTheListedEntityIsPreservingAndMaintainingRecordsAndDisposalOfRecordsAsPerSEBILODRRegulations',
+        default='yes')
+    weblinks_governance = _bool(
+        'WhetherWeblinksProvidedInAnnualCorporateGovernanceReportsUnderSubRegulation2OfRegulation27',
+        default='yes')
+    material_subsidiaries = _bool(
+        'WhetherIdentifiedMaterialSubsidiariesAndRequirementsWithRespectToDisclosureOfMaterialAndOtherSubsidiaries',
+        default='yes')
+    auditor_resignation = _bool(
+        'WhetherResignationOfStatutoryAuditorsHaveCompliedWithMasterCircularOrProvisionsOfLODRByTheListedEntityOrItsMaterialSubsidiaries',
+        default='yes')
+    sebi_actions_disclosed = _bool(
+        'WhetherActionsTakenBySEBIOrStockExchanges',
+        default='yes')
 
-    result = {}
+    # =================== 4. Enforcement actions =============================
+    # Count ProvisionOfTheRegulationAndCirculars entries (show-cause notices,
+    # fines, orders, etc.)
+    enforcement_count = 0
+    for (tag, ctx), val in fields_ctx.items():
+        if tag == 'TypeOfAction' and val.strip():
+            enforcement_count += 1
 
+    # =================== 5. Compute governance score ========================
+    score = 80  # Base for filing the report
+
+    # --- Core red flags ---
+    if not proper_records:
+        score -= 20
+    if has_observations:
+        score -= 12
+    if action_taken:
+        score -= 20
+    if prev_observations:
+        score -= 5   # Recurring issues from previous year
+
+    # --- Per-regulation observations (each is a distinct compliance failure) ---
+    score -= regulation_observations * 5  # Up to -35 for 7 regulations
+
+    # --- Governance affirmations (each No is a yellow flag) ---
+    if not policies_adopted:
+        score -= 5
+    if not policies_conformity:
+        score -= 5
+    if not secretarial_standards:
+        score -= 5
+    if not functional_website:
+        score -= 3
+    if not timely_disclosures:
+        score -= 5
+    if not reg30_disclosures:
+        score -= 5
+    if not board_evaluation:
+        score -= 5
+    if not rpt_approval:
+        score -= 8  # RPT without audit committee approval is a serious flag
+    if not insider_compliance:
+        score -= 10  # Insider trading non-compliance is very serious
+    if not director_disqualified:
+        # Field name is misleading — "Yes" means directors ARE compliant
+        # (not disqualified).  Treat "No" as a red flag.
+        score -= 8
+    if not records_preservation:
+        score -= 3
+    if not weblinks_governance:
+        score -= 3  # Missing weblinks in corporate governance report (Reg 27)
+    if not material_subsidiaries:
+        score -= 4  # Material subsidiaries not identified/disclosed
+    if not auditor_resignation:
+        score -= 5  # Auditor resignation not compliant with LODR
+    if not sebi_actions_disclosed:
+        score -= 4  # Non-disclosure of SEBI/exchange actions
+
+    # --- Compliance ratio bonus (applicable regs with no observations) ---
+    if applicable_regulations > 0 and regulation_observations == 0:
+        score += 10  # Clean across all applicable regulations
+
+    # --- Enforcement actions penalty ---
+    score -= enforcement_count * 8
+
+    # =================== 6. Count violations ================================
     violations = 0
     if has_observations:
         violations += 1
@@ -897,21 +1066,12 @@ def parse_secretarial_compliance_xbrl(url: str) -> Optional[dict]:
         violations += 1
     if not proper_records:
         violations += 1
+    violations += regulation_observations
+    violations += enforcement_count
 
+    result = {}
     if violations > 0:
         result['regulatory_violations'] = violations
-
-    # Governance score
-    score = 80  # Base for filing the report
-    if not proper_records:
-        score -= 20
-    if has_observations:
-        score -= 15
-    if action_taken:
-        score -= 25
-    if not policies_ok:
-        score -= 10
-
     result['governance_score'] = max(0, min(100, score))
     return result
 
@@ -1074,6 +1234,63 @@ def parse_reg30_restructuring_xbrl(url: str) -> Optional[dict]:
     return {'corporate_action': '; '.join(dict.fromkeys(action_parts))}
 
 
+def parse_shareholders_meeting_xbrl(url: str) -> Optional[dict]:
+    """
+    Parse Notice of Shareholders' Meeting XBRL (AGM/EGM).
+    Extracts: meeting type, agenda items (dividend, bonus, split, M&A).
+    Maps to: corporate_action, dividend_announced.
+    """
+    if not url:
+        return None
+    lower = url.lower()
+    if 'notice_of_shareholders_meeting' not in lower and 'notice_of_shareholder' not in lower:
+        return None
+    if not lower.endswith('.xml'):
+        return None
+
+    root = _download_and_parse_xbrl(url)
+    if root is None:
+        return None
+
+    fields = _get_xbrl_tag_values(root)
+
+    result = {}
+    actions = []
+
+    # Meeting type
+    meeting_type = fields.get('TypeOfMeeting', '').lower()
+    if meeting_type:
+        actions.append('AGM' if 'annual' in meeting_type else 'EGM')
+
+    # Scan all agenda/purpose/resolution text
+    agenda_text = []
+    for elem in root.iter():
+        tag = elem.tag.split('}')[-1] if '}' in elem.tag else elem.tag
+        val = (elem.text or '').strip().lower()
+        if val and any(kw in tag.lower() for kw in ('agenda', 'purpose', 'resolution', 'business')):
+            agenda_text.append(val)
+
+    full_text = ' '.join(agenda_text)
+    if 'dividend' in full_text:
+        result['dividend_announced'] = 1
+        actions.append('Dividend')
+    if 'bonus' in full_text:
+        actions.append('Bonus')
+    if 'split' in full_text:
+        actions.append('Split')
+    if 'buyback' in full_text:
+        actions.append('Buyback')
+    if 'merger' in full_text or 'amalgamation' in full_text:
+        actions.append('Merger/Amalgamation')
+    if 'preferential' in full_text or 'fund raising' in full_text:
+        actions.append('Fund Raising')
+
+    if actions:
+        result['corporate_action'] = '; '.join(sorted(set(actions)))
+
+    return result if result else None
+
+
 def parse_xbrl_structured_data(url: str) -> Optional[dict]:
     """
     Unified dispatcher: attempts to parse structured data from any known XBRL type.
@@ -1087,11 +1304,12 @@ def parse_xbrl_structured_data(url: str) -> Optional[dict]:
       RESULT_VOTING_ → Voting Results (governance_score)
       INVESTOR_ → Investor Complaints (governance_score)
       PIBM_ / PRIOR_INTIMATION → Board Meetings (corporate_action, dividend)
-      CIM_      → Change in Management (governance_score)
-      SCR_      → Secretarial Compliance (regulatory_violations, governance_score)
+      CIM_ / CIMG_ → Change in Management (governance_score)
+      SCR_ / ASCR_ → Secretarial Compliance (regulatory_violations, governance_score)
       SOD_      → Statement of Deviation (governance_score, regulatory_violations)
       ANN_AWARD_BAGGING_ → Order Wins (corporate_action)
       ALTERATION_OF_CAPITAL_ → Capital Changes (corporate_action)
+      NOTICE_OF_SHAREHOLDERS_MEETINGS → Shareholder Meetings (corporate_action)
     """
     if not url:
         return None
@@ -1116,6 +1334,7 @@ def parse_xbrl_structured_data(url: str) -> Optional[dict]:
         parse_award_order_xbrl,
         parse_capital_alteration_xbrl,
         parse_reg30_restructuring_xbrl,
+        parse_shareholders_meeting_xbrl,
     ]
 
     for parser in parsers:

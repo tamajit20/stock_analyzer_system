@@ -12,8 +12,12 @@ Score range: 0-100
 """
 
 import re
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Tuple
+
+_IST = timezone(timedelta(hours=5, minutes=30))
+def _now_ist(): return datetime.now(_IST).replace(tzinfo=None)
+
 from config import (
     FILING_RULES_CONFIG,
     SAST_VALUE_TIERS,
@@ -426,24 +430,28 @@ def classify_filing(title: str, description: str, link: str, content: str = '') 
     return "Unclassified", FALLBACK_SCORES["unclassified"]
 
 
-def _time_decay(filing_date_str: str, now: datetime = None) -> float:
+def _time_decay(filing_date_str, now: datetime = None) -> float:
     """
     Calculate a decay multiplier (0.0 to 1.0) based on filing age.
     Tiers are defined in config.TIME_DECAY_TIERS.
+    Accepts a datetime object or a date string.
     """
     if not filing_date_str:
         return TIME_DECAY_UNKNOWN
-    now = now or datetime.now()
+    now = now or _now_ist()
     try:
-        # Handle various date formats
-        for fmt in ("%Y-%m-%d %H:%M:%S.%f", "%Y-%m-%d %H:%M:%S", "%Y-%m-%d"):
-            try:
-                filing_dt = datetime.strptime(str(filing_date_str)[:26], fmt)
-                break
-            except ValueError:
-                continue
+        if isinstance(filing_date_str, datetime):
+            filing_dt = filing_date_str.replace(tzinfo=None) if filing_date_str.tzinfo else filing_date_str
         else:
-            return TIME_DECAY_UNKNOWN
+            # Handle various date formats
+            for fmt in ("%Y-%m-%d %H:%M:%S.%f", "%Y-%m-%d %H:%M:%S", "%Y-%m-%d"):
+                try:
+                    filing_dt = datetime.strptime(str(filing_date_str)[:26], fmt)
+                    break
+                except ValueError:
+                    continue
+            else:
+                return TIME_DECAY_UNKNOWN
         
         age_days = (now - filing_dt).days
         if age_days < 0:
@@ -480,7 +488,7 @@ def calculate_stock_rating(entries: list) -> dict:
             'top_scores': [],
         }
     
-    now = datetime.now()
+    now = _now_ist()
     scored_entries = []
     categories = {}
     high_value_count = 0

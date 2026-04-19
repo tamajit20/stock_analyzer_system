@@ -7,8 +7,8 @@ class NotificationSystem {
         /**
          * Notify about high scoring stock in Top Stocks
          */
-        notifyHighScoreStock(symbol, score, name) {
-            const message = `${symbol} (${name}): Top Score ${score}`;
+        notifyHighScoreStock(symbol, score, name, detail) {
+            const message = `${symbol} (${name}): Rating ${score} — ${detail}`;
             this.notify(
                 '🌟 High Scoring Stock',
                 message,
@@ -29,7 +29,8 @@ class NotificationSystem {
         
         this.notificationQueue = [];
         this.lastCheckTime = Date.now();
-        this.checkInterval = 5000; // Check every 5 seconds
+        this.checkInterval = 30000; // Check every 30 seconds
+        this._firstCheckDone = { signals: false, topstocks: false };
         
         this.notificationHistory = [];
         this.maxHistorySize = 50;
@@ -60,6 +61,9 @@ class NotificationSystem {
         
         // Load preferences from localStorage
         this.loadPreferences();
+        
+        // Restore notification history from server/localStorage
+        this.restoreFromLocalStorage();
         
         console.log('✓ Notification System Ready');
     }
@@ -234,9 +238,9 @@ class NotificationSystem {
     /**
      * Notify about new signal — only BUY/BUY_STRONG reach here
      */
-    notifyNewSignal(symbol, signal, score) {
+    notifyNewSignal(symbol, signal, score, detail) {
         const scoreStr = typeof score === 'number' ? score.toFixed(1) : score;
-        const message = `${symbol}: ${signal} (Score: ${scoreStr})`;
+        const message = `${symbol}: ${signal} (Score: ${scoreStr}) — ${detail}`;
         const type = 'success'; // always sticky green for BUY signals
         
         this.notify(
@@ -308,9 +312,10 @@ class NotificationSystem {
         // Clear history button
         const clearBtn = document.getElementById('notifClearHistoryBtn');
         if (clearBtn) {
-            clearBtn.addEventListener('click', () => {
+            clearBtn.addEventListener('click', async () => {
                 this.notificationHistory = [];
                 localStorage.removeItem('notificationHistory');
+                try { await fetch('/api/notifications', { method: 'DELETE' }); } catch(e) {}
                 const badge = document.getElementById('notificationBadge');
                 if (badge) { badge.textContent = '0'; badge.style.display = 'none'; }
                 this.openNotificationCenter();
@@ -384,6 +389,24 @@ class NotificationSystem {
         }
         
         this.saveToLocalStorage();
+        
+        // Persist to DB
+        this.saveToServer(title, message, type);
+    }
+
+    /**
+     * Save notification to server DB
+     */
+    async saveToServer(title, message, type) {
+        try {
+            await fetch('/api/notifications', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ title, message, type })
+            });
+        } catch (e) {
+            console.warn('Failed to persist notification to server:', e);
+        }
     }
     
     /**
@@ -420,9 +443,27 @@ class NotificationSystem {
     }
     
     /**
-     * Restore history from localStorage
+     * Restore history from server DB (falls back to localStorage)
      */
-    restoreFromLocalStorage() {
+    async restoreFromLocalStorage() {
+        try {
+            const response = await fetch('/api/notifications?limit=50');
+            const data = await response.json();
+            if (data.notifications && data.notifications.length > 0) {
+                this.notificationHistory = data.notifications;
+                // Update badge
+                const badge = document.getElementById('notificationBadge');
+                if (badge) {
+                    const count = this.notificationHistory.length;
+                    badge.textContent = count > 99 ? '99+' : count;
+                    badge.style.display = count > 0 ? 'inline-block' : 'none';
+                }
+                return;
+            }
+        } catch (e) {
+            console.warn('Failed to load notifications from server, falling back to localStorage:', e);
+        }
+        // Fallback to localStorage
         const saved = localStorage.getItem('notificationHistory');
         if (saved) {
             try {
@@ -447,26 +488,47 @@ class NotificationSystem {
 
     /**
      * Check for high scoring stocks in Top Stocks tab
-     * Uses rating_score (filing-based) from /api/top-stocks
+     * First cycle seeds fingerprints silently; subsequent cycles notify on change
      */
     async checkForHighScoreStocks() {
         try {
             const response = await fetch('/api/top-stocks?page=1&per_page=10');
             const data = await response.json();
             if (!data.data || data.data.length === 0) return;
+
+            const seenKey = 'notif-seen-topstocks';
+            let seen = {};
+            try { seen = JSON.parse(localStorage.getItem(seenKey) || '{}'); } catch(e) {}
+            const isFirstCheck = !this._firstCheckDone.topstocks && Object.keys(seen).length === 0;
+
+            const updated = { ...seen };
             data.data.forEach(stock => {
                 const score = stock.rating_score;
-                if (typeof score === 'number' && score > 80) {
-                    const key = `topscore-notified-${stock.symbol}`;
-                    const lastNotified = parseInt(localStorage.getItem(key) || '0');
-                    const currentTime = Date.now();
-                    // Re-notify at most once every 5 minutes per symbol
-                    if (currentTime - lastNotified > 5 * 60 * 1000) {
-                        this.notifyHighScoreStock(stock.symbol, Math.round(score), stock.name || '');
-                        localStorage.setItem(key, currentTime.toString());
-                    }
+                if (typeof score !== 'number' || score <= 80) return;
+
+                // Coarse fingerprint: round score to nearest 5, use category + hv count
+                const roundedScore = Math.round(score / 5) * 5;
+                const fingerprint = `${roundedScore}|${stock.top_category || ''}|${stock.high_value_count || 0}`;
+                if (seen[stock.symbol] === fingerprint) return; // no change
+
+                // Only notify if not seeding
+                if (!isFirstCheck) {
+                    const parts = [];
+                    if (stock.top_category) parts.push(`Top: ${stock.top_category}`);
+                    if (stock.high_value_count) parts.push(`${stock.high_value_count} high-value filings`);
+                    if (stock.activity_level) parts.push(`Activity: ${stock.activity_level}`);
+                    const catBreak = stock.category_breakdown || {};
+                    const cats = Object.entries(catBreak).sort((a,b) => b[1]-a[1]).slice(0,3)
+                        .map(([k,v]) => `${k}: ${v}`).join(', ');
+                    if (cats) parts.push(cats);
+                    const detail = parts.join('; ') || 'New high score';
+                    this.notifyHighScoreStock(stock.symbol, Math.round(score), stock.name || '', detail);
                 }
+                updated[stock.symbol] = fingerprint;
             });
+
+            localStorage.setItem(seenKey, JSON.stringify(updated));
+            this._firstCheckDone.topstocks = true;
         } catch (e) {
             console.error('Error checking top stocks:', e);
         }
@@ -474,6 +536,7 @@ class NotificationSystem {
 
     /**
      * Check for new signals via API — only notify for BUY/BUY_STRONG with score >= 75
+     * First cycle seeds fingerprints silently; subsequent cycles notify on change
      */
     async checkForNewSignals() {
         try {
@@ -481,23 +544,43 @@ class NotificationSystem {
             const data = await response.json();
             
             if (!data.data || data.data.length === 0) return;
-            
+
+            const seenKey = 'notif-seen-signals';
+            let seen = {};
+            try { seen = JSON.parse(localStorage.getItem(seenKey) || '{}'); } catch(e) {}
+            const isFirstCheck = !this._firstCheckDone.signals && Object.keys(seen).length === 0;
+
+            const updated = { ...seen };
             data.data.forEach(signal => {
                 const signalType = signal.signal_type;
                 const score = signal.total_score;
-                // Only notify for strong/buy signals with score >= 75
                 const isImportant = (signalType === 'BUY' || signalType === 'BUY_STRONG') && score >= 75;
                 if (!isImportant) return;
 
-                const key = `signal-notified-${signal.symbol}`;
-                const lastNotified = parseInt(localStorage.getItem(key) || '0');
-                const currentTime = Date.now();
-                // Re-notify at most once every 5 minutes per symbol
-                if (currentTime - lastNotified > 5 * 60 * 1000) {
-                    this.notifyNewSignal(signal.symbol, signalType, score || 0);
-                    localStorage.setItem(key, currentTime.toString());
+                // Coarse fingerprint: round score to nearest 5, round components to integers
+                const roundedScore = Math.round(score / 5) * 5;
+                const fingerprint = `${signalType}|${roundedScore}|${Math.round(signal.insider || 0)}|${Math.round(signal.financial || 0)}|${Math.round(signal.fii || 0)}`;
+                if (seen[signal.symbol] === fingerprint) return;
+
+                if (!isFirstCheck) {
+                    const parts = [];
+                    if (signal.signal_desc) parts.push(signal.signal_desc);
+                    const comps = [];
+                    if (signal.insider > 0) comps.push(`Insider: ${Math.round(signal.insider)}`);
+                    if (signal.financial > 0) comps.push(`Financial: ${Math.round(signal.financial)}`);
+                    if (signal.fii > 0) comps.push(`FII: ${Math.round(signal.fii)}`);
+                    if (signal.governance > 0) comps.push(`Governance: ${Math.round(signal.governance)}`);
+                    if (signal.filing > 0) comps.push(`Filing: ${Math.round(signal.filing)}`);
+                    if (comps.length) parts.push(comps.join(', '));
+                    if (signal.historical_adj) parts.push(`Hist adj: ${signal.historical_adj > 0 ? '+' : ''}${Math.round(signal.historical_adj)}`);
+                    const detail = parts.join(' | ') || 'New buy signal';
+                    this.notifyNewSignal(signal.symbol, signalType, score || 0, detail);
                 }
+                updated[signal.symbol] = fingerprint;
             });
+
+            localStorage.setItem(seenKey, JSON.stringify(updated));
+            this._firstCheckDone.signals = true;
         } catch (e) {
             console.error('Error checking signals:', e);
         }
@@ -505,7 +588,7 @@ class NotificationSystem {
     
     /**
      * Check for new file issues via API
-     * Tracks by URL of the most recent issue (avoids timestamp parsing)
+     * Uses fingerprint of latest issue URL+type — only notifies on genuinely new issues
      */
     async checkForNewIssues() {
         try {

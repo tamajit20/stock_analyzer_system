@@ -6,9 +6,28 @@ Extract financial data from RSS XML feeds
 import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import Dict, List, Optional
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 import re
 import logging
+
+# IST = UTC+5:30
+_IST = timezone(timedelta(hours=5, minutes=30))
+_UTC = timezone.utc
+
+def _to_ist_naive(dt: datetime, fmt: str) -> datetime:
+    """Convert parsed datetime to naive IST.
+    - If dt is aware (has tzinfo from %z), convert to IST then strip tz.
+    - If fmt ends with 'GMT' or 'Z', treat as UTC and convert.
+    - Otherwise assume the source is already IST (e.g. BSE feeds).
+    """
+    if dt.tzinfo is not None:
+        # Aware datetime — convert to IST and strip
+        return dt.astimezone(_IST).replace(tzinfo=None)
+    if 'GMT' in fmt or fmt.endswith('Z'):
+        # Naive but format implies UTC
+        return dt.replace(tzinfo=_UTC).astimezone(_IST).replace(tzinfo=None)
+    # Naive, no UTC hint — assume IST already (BSE/NSE local times)
+    return dt
 
 logger = logging.getLogger(__name__)
 
@@ -103,7 +122,7 @@ class RSSParser:
             if not title:
                 return None
 
-            pub_date = self._parse_date(pub_date_str) if pub_date_str else datetime.now()
+            pub_date = self._parse_date(pub_date_str) if pub_date_str else datetime.now(_IST).replace(tzinfo=None)
 
             return {
                 "title": title.strip(),
@@ -128,9 +147,7 @@ class RSSParser:
             if not title:
                 return None
 
-            pub_date = self._parse_date(pub_date_str) if pub_date_str else datetime.now()
-
-            # Try symbol extraction in order of reliability:
+            pub_date = self._parse_date(pub_date_str) if pub_date_str else datetime.now(_IST).replace(tzinfo=None)
             # 1. BSE scripcode tag (most reliable for BSE feeds that include it)
             # 2. Numeric code in title: "Company Name (502761)" — present in all BSE feeds
             # 3. NSE URL-embedded symbol (reliable for NSE annual report feeds)
@@ -175,7 +192,7 @@ class RSSParser:
             if not title:
                 return None
 
-            pub_date = self._parse_date(pub_date_str) if pub_date_str else datetime.now()
+            pub_date = self._parse_date(pub_date_str) if pub_date_str else datetime.now(_IST).replace(tzinfo=None)
 
             return {
                 "title": title,
@@ -216,28 +233,33 @@ class RSSParser:
 
     @staticmethod
     def _parse_date(date_str: str) -> Optional[datetime]:
-        """Parse date string (multiple formats supported)"""
+        """Parse date string (multiple formats supported).
+        Always returns a naive datetime in IST."""
         if not date_str:
             return None
 
         # Common date formats
         formats = [
-            "%a, %d %b %Y %H:%M:%S %z",
-            "%a, %d %b %Y %H:%M:%S GMT",
-            "%Y-%m-%dT%H:%M:%SZ",
-            "%Y-%m-%d %H:%M:%S",
-            "%d-%m-%Y",
-            "%Y-%m-%d",
+            "%a, %d %b %Y %H:%M:%S %z",     # RFC 2822 with timezone
+            "%a, %d %b %Y %H:%M:%S GMT",     # RFC 2822 GMT
+            "%Y-%m-%dT%H:%M:%SZ",            # ISO 8601 UTC
+            "%Y-%m-%dT%H:%M:%S%z",           # ISO 8601 with tz
+            "%d-%b-%Y %H:%M:%S",             # BSE format: 18-Apr-2026 14:42:51
+            "%d %b %Y %H:%M:%S",             # 18 Apr 2026 14:42:51
+            "%Y-%m-%d %H:%M:%S",             # 2026-04-18 14:42:51
+            "%d-%m-%Y",                       # 18-04-2026
+            "%Y-%m-%d",                       # 2026-04-18
         ]
 
         for fmt in formats:
             try:
-                return datetime.strptime(date_str.strip(), fmt)
+                dt = datetime.strptime(date_str.strip(), fmt)
+                return _to_ist_naive(dt, fmt)
             except ValueError:
                 continue
 
         logger.debug(f"Could not parse date: {date_str}")
-        return datetime.now()
+        return datetime.now(_IST).replace(tzinfo=None)
 
 
 class DataExtractor:

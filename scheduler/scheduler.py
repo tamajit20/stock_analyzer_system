@@ -6,9 +6,12 @@ Manages 5-minute sync cycles and background tasks
 from apscheduler.schedulers.background import BackgroundScheduler
 from apscheduler.triggers.interval import IntervalTrigger
 from apscheduler.triggers.cron import CronTrigger
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 import logging
 from typing import Dict, Callable
+
+_IST = timezone(timedelta(hours=5, minutes=30))
+def _now_ist(): return datetime.now(_IST).replace(tzinfo=None)
 
 from config import SCHEDULER_CONFIG, DATA_RETENTION_POLICY
 from database.models import (
@@ -46,7 +49,7 @@ class SyncCycleOrchestrator:
             # 6. Send alerts
 
             self.cycle_count += 1
-            self.last_cycle_time = datetime.now()
+            self.last_cycle_time = _now_ist()
 
             logger.info(f"Sync cycle #{self.cycle_count} completed successfully")
             return True
@@ -60,7 +63,7 @@ class SyncCycleOrchestrator:
         return {
             "cycles_completed": self.cycle_count,
             "last_cycle_time": self.last_cycle_time,
-            "uptime": datetime.now() - self.last_cycle_time if self.last_cycle_time else None,
+            "uptime": _now_ist() - self.last_cycle_time if self.last_cycle_time else None,
         }
 
 

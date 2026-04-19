@@ -10,7 +10,7 @@ const API = {
     entries: '/api/entries',
     companies: '/api/companies',
     files: '/api/files',
-    alerts: '/api/alerts',
+    alerts: '/api/notifications',
     health: '/api/health',
     fileIssues: '/api/file-issues'
 };
@@ -468,14 +468,14 @@ async function loadStockEntries(symbol) {
 
         const html = breakdownHtml + `<table class="data-table sub-table">
             <thead><tr>
-                <th>Category</th><th>Source</th><th>File</th><th>Title</th><th>Description</th><th>Link</th><th>Pub Date</th>
+                <th>Category</th><th>Source</th><th>File</th><th>Title</th><th>Description</th><th>Link</th><th>Filed Date</th>
             </tr></thead>
             <tbody>${entries.map(e => `<tr>
                 <td>${filingBadge(e.filing_category, e.filing_score)}</td>
                 <td>${sourceBadge(e.source)}</td>
                 <td><small>${escapeHtml(e.source_file || '')}</small></td>
                 <td>${escapeHtml(e.title)}</td>
-                <td class="desc-cell">${escapeHtml(e.description)}</td>
+                <td class="desc-cell" title="${escapeHtml(e.description)}">${escapeHtml(e.description)}</td>
                 <td>${e.link ? `<a href="${escapeHtml(e.link)}" target="_blank" rel="noopener noreferrer">View Filing</a>` : '-'}</td>
                 <td class="date-cell">${formatDate(e.fetch_time)}</td>
             </tr>`).join('')}</tbody></table>`;
@@ -671,20 +671,43 @@ function updateLastUpdate() {
 
 async function updateAlerts() {
     try {
-        const response = await fetch(API.alerts);
+        const response = await fetch(API.alerts + '?limit=100');
         const data = await response.json();
         const container = document.getElementById('alertsContainer');
-        if (!data.alerts || data.alerts.length === 0) {
-            container.innerHTML = '<div class="loading">No alerts yet</div>';
+        if (!data.notifications || data.notifications.length === 0) {
+            container.innerHTML = '<div class="loading">No notifications yet</div>';
             return;
         }
-        container.innerHTML = data.alerts.map(alert => `
-            <div class="alert-item">${escapeHtml(alert)}</div>
-        `).join('');
+        container.innerHTML = data.notifications.map(n => {
+            const typeIcon = {success:'✓', error:'✕', warning:'⚠', info:'ℹ', signal:'📈', issue:'🔴'}[n.type] || '●';
+            const typeClass = n.type || 'info';
+            return `<div class="notif-history-item notif-type-${escapeHtml(typeClass)}">
+                <span class="notif-history-icon">${typeIcon}</span>
+                <div class="notif-history-body">
+                    <span class="notif-history-title">${escapeHtml(n.title)}</span>
+                    <span class="notif-history-msg">${escapeHtml(n.message)}</span>
+                </div>
+                <span class="notif-history-time">${escapeHtml(n.time)}</span>
+            </div>`;
+        }).join('');
     } catch (error) {
-        console.error('Alerts error:', error);
+        console.error('Notifications error:', error);
     }
 }
+
+// Wire clear button for Alerts tab
+document.addEventListener('DOMContentLoaded', () => {
+    const clearBtn = document.getElementById('clearNotifHistoryBtn');
+    if (clearBtn) {
+        clearBtn.addEventListener('click', async () => {
+            if (!confirm('Clear all notification history?')) return;
+            try {
+                await fetch('/api/notifications', { method: 'DELETE' });
+                updateAlerts();
+            } catch (e) { console.error('Clear error:', e); }
+        });
+    }
+});
 
 function escapeHtml(text) {
     const div = document.createElement('div');
@@ -695,8 +718,11 @@ function escapeHtml(text) {
 function formatDate(dateStr) {
     if (!dateStr) return '-';
     try {
+        // Server sends 'DD-Mon-YYYY HH:MM:SS IST' — parse manually to avoid browser timezone shifts
+        const m = dateStr.match(/(\d{2})-(\w{3})-(\d{4}) (\d{2}):(\d{2})/);
+        if (m) return `${m[1]}-${m[2]}-${m[3]} ${m[4]}:${m[5]}`;
         const d = new Date(dateStr);
-        if (isNaN(d.getTime())) return dateStr.substring(0, 19);
+        if (isNaN(d.getTime())) return dateStr.substring(0, 16);
         return d.toLocaleDateString() + ' ' + d.toLocaleTimeString([], {hour: '2-digit', minute: '2-digit'});
     } catch (e) {
         return dateStr;

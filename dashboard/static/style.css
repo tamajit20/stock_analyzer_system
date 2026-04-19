@@ -366,10 +366,10 @@ html, body {
 .desc-cell {
     color: #6b7280;
     font-size: 0.88em;
-    max-width: 180px;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+    max-width: 320px;
+    white-space: normal;
+    word-break: break-word;
+    line-height: 1.4;
 }
 
 .detail-row td {
@@ -457,6 +457,27 @@ html, body {
     max-height: 300px;
     overflow-y: auto;
 }
+
+/* Notification History Items (Alerts Tab) */
+.notif-history-item {
+    display: flex;
+    align-items: flex-start;
+    gap: 10px;
+    padding: 10px 14px;
+    border-bottom: 1px solid #f0f0f0;
+    transition: background 0.15s;
+}
+.notif-history-item:hover { background: #f9fafb; }
+.notif-history-icon { font-size: 1.1em; flex-shrink: 0; margin-top: 2px; }
+.notif-history-body { flex: 1; min-width: 0; }
+.notif-history-title { font-weight: 600; font-size: 0.92em; display: block; }
+.notif-history-msg { font-size: 0.85em; color: #6b7280; display: block; margin-top: 2px; word-break: break-word; }
+.notif-history-time { font-size: 0.78em; color: #9ca3af; white-space: nowrap; flex-shrink: 0; margin-top: 2px; }
+.notif-type-success { border-left: 3px solid #10b981; }
+.notif-type-error   { border-left: 3px solid #ef4444; }
+.notif-type-warning { border-left: 3px solid #f59e0b; }
+.notif-type-info    { border-left: 3px solid #3b82f6; }
+.notif-type-signal  { border-left: 3px solid #8b5cf6; }
 
 /* Loading State */
 .loading {

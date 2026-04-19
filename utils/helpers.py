@@ -4,11 +4,13 @@ Utility and Helper Functions
 
 import logging
 from pathlib import Path
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from typing import Dict, List
 import sys
 
 from config import LOGGING_CONFIG, LOG_DIR
+
+_IST = timezone(timedelta(hours=5, minutes=30))
 
 
 def setup_logging(name: str = "stock_analyzer") -> logging.Logger:
@@ -21,7 +23,7 @@ def setup_logging(name: str = "stock_analyzer") -> logging.Logger:
     console_handler.setLevel(LOGGING_CONFIG["level"])
 
     # File handler
-    log_file = LOG_DIR / f"{name}_{datetime.now().strftime('%Y%m%d')}.log"
+    log_file = LOG_DIR / f"{name}_{datetime.now(_IST).strftime('%Y%m%d')}.log"
     file_handler = logging.FileHandler(log_file)
     file_handler.setLevel(LOGGING_CONFIG["level"])
 
@@ -125,7 +127,7 @@ class DataValidator:
         if not date:
             return False
         if hasattr(date, "date"):
-            return date.date() <= datetime.now().date()
+            return date.date() <= datetime.now(_IST).date()
         return False
 
     @staticmethod

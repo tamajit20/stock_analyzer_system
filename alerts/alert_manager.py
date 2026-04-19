@@ -4,9 +4,12 @@ Send notifications for buy signals via multiple channels
 """
 
 from typing import Dict, List, Optional
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 import logging
 from pathlib import Path
+
+_IST = timezone(timedelta(hours=5, minutes=30))
+def _now_ist(): return datetime.now(_IST).replace(tzinfo=None)
 
 logger = logging.getLogger(__name__)
 
@@ -39,7 +42,7 @@ class AlertManager:
             "signal_type": signal_type,
             "channels_sent": [],
             "channels_failed": [],
-            "timestamp": datetime.now(),
+            "timestamp": _now_ist(),
         }
 
         enabled_channels = self.config.get("enabled_channels", [])
@@ -96,7 +99,7 @@ class DashboardAlertHandler:
 {'='*60}
 Stock: {symbol}
 Score: {score:.0f}/100
-Time: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}
+Time: {_now_ist().strftime('%Y-%m-%d %H:%M:%S')}
 
 {explanation}
 {'='*60}
@@ -136,7 +139,7 @@ Stock Analyzer System Alert
 SIGNAL TYPE: {signal_type}
 STOCK: {symbol}
 SCORE: {score:.0f}/100
-TIME: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}
+TIME: {_now_ist().strftime('%Y-%m-%d %H:%M:%S')}
 
 DETAILS:
 {explanation}
@@ -152,7 +155,7 @@ Stock Analyzer System v1.0
 
         # TODO: Implement actual SMTP sending when email credentials available
         # For now, save to file
-        email_file = Path("logs") / f"email_alerts_{datetime.now().strftime('%Y%m%d')}.txt"
+        email_file = Path("logs") / f"email_alerts_{_now_ist().strftime('%Y%m%d')}.txt"
         try:
             with open(email_file, "a") as f:
                 f.write(f"\n\nTo: {', '.join(self.recipients)}\nSubject: {subject}\n\n{body}\n")
@@ -182,10 +185,10 @@ class SMSAlertHandler:
 
         # TODO: Implement actual SMS sending (Twilio, AWS SNS, etc.)
         # For now, just log
-        sms_file = Path("logs") / f"sms_alerts_{datetime.now().strftime('%Y%m%d')}.txt"
+        sms_file = Path("logs") / f"sms_alerts_{_now_ist().strftime('%Y%m%d')}.txt"
         try:
             with open(sms_file, "a") as f:
-                f.write(f"\n{datetime.now().isoformat()} -> {self.recipient}: {message}\n")
+                f.write(f"\n{_now_ist().isoformat()} -> {self.recipient}: {message}\n")
             logger.info(f"SMS logged to {sms_file}")
         except Exception as e:
             logger.warning(f"Could not log SMS: {e}")
@@ -203,7 +206,7 @@ class AlertFilter:
     def should_send_alert(self, symbol: str) -> bool:
         """Determine if alert should be sent"""
         # Check if already alerted today for this stock
-        today = datetime.now().date()
+        today = _now_ist().date()
         daily_symbols = [
             a["symbol"] for a in self.daily_alerts if a["date"] == today
         ]
@@ -224,13 +227,13 @@ class AlertFilter:
         """Record that alert was sent"""
         self.daily_alerts.append({
             "symbol": symbol,
-            "date": datetime.now().date(),
-            "time": datetime.now(),
+            "date": _now_ist().date(),
+            "time": _now_ist(),
         })
 
     def get_stats(self) -> Dict:
         """Get alert statistics"""
-        today = datetime.now().date()
+        today = _now_ist().date()
         today_alerts = [a for a in self.daily_alerts if a["date"] == today]
         return {
             "alerts_today": len(today_alerts),

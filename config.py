@@ -11,7 +11,9 @@ All system settings, paths, thresholds, and credentials
 
 import os
 from pathlib import Path
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
+
+_IST = timezone(timedelta(hours=5, minutes=30))
 
 # ============================================================================
 # PROJECT PATHS
@@ -769,7 +771,7 @@ DATABASE_CONFIG = {
 # ============================================================================
 def get_log_file(log_type: str = "main") -> Path:
     """Get log file path with timestamp"""
-    timestamp = datetime.now().strftime("%Y%m%d")
+    timestamp = datetime.now(_IST).strftime("%Y%m%d")
     return LOG_DIR / f"{log_type}_{timestamp}.log"
 
 

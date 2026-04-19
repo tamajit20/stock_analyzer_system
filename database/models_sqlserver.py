@@ -5,9 +5,13 @@ Handles all database interactions for Stock Analyzer System (SQL Server version)
 
 import pyodbc
 from pathlib import Path
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import List, Dict, Optional, Tuple
 import json
+
+# IST = UTC+5:30
+_IST = timezone(timedelta(hours=5, minutes=30))
+def _now_ist(): return datetime.now(_IST).replace(tzinfo=None)
 import logging
 from config import DATABASE_CONFIG
 
@@ -146,7 +150,7 @@ class FileIssueModel:
             "VALUES (?, ?, ?, ?, ?, ?)"
         )
         try:
-            self.db.execute(sql, (datetime.now(), url, file_type, issue_type, message[:255], sample[:500]))
+            self.db.execute(sql, (_now_ist(), url, file_type, issue_type, message[:255], sample[:500]))
             self.db.commit()
         except Exception as e:
             logger.error(f"Failed to log file issue to DB: {e}")
@@ -370,7 +374,7 @@ class SnapshotModel:
             INSERT (symbol, last_fetch, last_update, latest_signal_score, latest_signal_time, updated_at)
             VALUES (?, ?, ?, ?, ?, SYSDATETIME());
         """
-        now = datetime.now()
+        now = _now_ist()
         self.db.execute(sql, (symbol, now, score, now, symbol, now, now, score, now))
         self.db.commit()
 
@@ -404,7 +408,7 @@ class SignalModel:
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, SYSDATETIME())
             """
             triggers_json = json.dumps(triggers) if isinstance(triggers, dict) else triggers
-            now = datetime.now()
+            now = _now_ist()
             cursor = self.db.execute(sql, (symbol, now, score, score, signal_type, triggers_json, prediction, timeline))
             self.db.commit()
             logger.info(f"Signal created: {symbol} - Score: {score}")
@@ -652,7 +656,7 @@ class UnmatchedRecordModel:
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'NEW', SYSDATETIME())
             """
             cursor = self.db.execute(sql, (
-                title, link, description, pub_date or datetime.now(),
+                title, link, description, pub_date or _now_ist(),
                 source_file, data_source, filing_category, filing_score
             ))
             self.db.commit()
