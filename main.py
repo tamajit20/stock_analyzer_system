@@ -333,6 +333,7 @@ class StockAnalyzerApp:
                             filing_category=filing_cat,
                             filing_score=filing_score,
                             filing_content=filing_content,
+                            pub_date=record.get("pub_date"),
                         )
 
                         # Merge structured XBRL fields if parsed
@@ -365,7 +366,7 @@ class StockAnalyzerApp:
                         # Store snapshot (returns -1 if duplicate)
                         row_id = snapshot_model.add_snapshot(
                             symbol=symbol,
-                            fetch_timestamp=record.get("pub_date", _now_ist()),
+                            fetch_timestamp=_now_ist(),
                             **snapshot_kwargs,
                         )
                         if row_id == -1:

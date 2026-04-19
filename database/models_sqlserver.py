@@ -323,6 +323,7 @@ class SnapshotModel:
         'governance_score', 'brsr_score', 'related_party_transactions',
         'regulatory_violations', 'data_source', 'source_file',
         'title', 'link', 'description', 'filing_category', 'filing_score', 'filing_content',
+        'pub_date',
     }
 
     def __init__(self, db: SQLServerConnection):

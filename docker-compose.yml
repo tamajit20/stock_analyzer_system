@@ -34,11 +34,11 @@ services:
     environment:
       # host.docker.internal resolves to the Windows host machine
       DB_SERVER:        "host.docker.internal,1433"
-      DB_NAME:          "${DB_NAME:-StockAnalyzerDB}"
+      DB_NAME:          "StockAnalyzerDBProd"
       DATA_SOURCE_ROOT: /data/files
       RSS_FEEDS_DIR:    /app/rss_feeds
     volumes:
-      - "${DATA_FILES_PATH:-d:/Share/StockAnalyzer/Files}:/data/files:ro"
+      - "d:/Share/StockerAnalyzerProd/Files:/data/files:ro"
       - "d:/Share/StockerAnalyzerProd/archive:/app/archive"
       - "d:/Share/StockerAnalyzerProd/logs:/app/logs"
     extra_hosts:
@@ -56,14 +56,14 @@ services:
     env_file: .env.docker
     environment:
       DB_SERVER:        "host.docker.internal,1433"
-      DB_NAME:          "${DB_NAME:-StockAnalyzerDB}"
+      DB_NAME:          "StockAnalyzerDBProd"
       DATA_SOURCE_ROOT: /data/files
       RSS_FEEDS_DIR:    /app/rss_feeds
     command: ["python", "-u", "dashboard_server.py"]
     ports:
       - "5051:5050"
     volumes:
-      - "${DATA_FILES_PATH:-d:/Share/StockAnalyzer/Files}:/data/files:ro"
+      - "d:/Share/StockerAnalyzerProd/Files:/data/files:ro"
       - "d:/Share/StockerAnalyzerProd/archive:/app/archive"
       - "d:/Share/StockerAnalyzerProd/logs:/app/logs"
     extra_hosts:

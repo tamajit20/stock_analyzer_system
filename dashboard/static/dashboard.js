@@ -309,7 +309,7 @@ function updateEntriesTable(entries) {
             <td>${filingBadge(e.filing_category || 'N/A', e.filing_score || 0)}</td>
             <td>${sourceBadge(e.source)}</td>
             <td><small>${escapeHtml(e.source_file || '')}</small></td>
-            <td class="date-cell">${formatDate(e.fetch_time)}</td>
+            <td class="date-cell">${formatDate(e.pub_date || e.fetch_time)}</td>
             <td class="date-cell">${formatDate(e.created_at)}</td>
         </tr>
         ${hasDetail ? `<tr class="detail-row" id="${detailId}" style="display:${isOpen ? 'table-row' : 'none'}">
@@ -323,7 +323,7 @@ function updateEntriesTable(entries) {
                     ${e.description ? `<div class="detail-field"><span class="detail-label">Description:</span> ${escapeHtml(e.description)}</div>` : ''}
                     ${e.link ? `<div class="detail-field"><span class="detail-label">Link:</span> <a href="${escapeHtml(e.link)}" target="_blank" rel="noopener noreferrer">${escapeHtml(e.link)}</a></div>` : ''}
                     ${e.corporate_action ? `<div class="detail-field"><span class="detail-label">Corporate Action:</span> ${escapeHtml(e.corporate_action)}</div>` : ''}
-                    <div class="detail-field"><span class="detail-label">Fetch Time:</span> ${formatDate(e.fetch_time)}</div>
+                    <div class="detail-field"><span class="detail-label">Pub Date:</span> ${formatDate(e.pub_date || e.fetch_time)}</div>
                     <div class="detail-field"><span class="detail-label">Created:</span> ${formatDate(e.created_at)}</div>
                 </div>
             </td>
@@ -468,7 +468,7 @@ async function loadStockEntries(symbol) {
 
         const html = breakdownHtml + `<table class="data-table sub-table">
             <thead><tr>
-                <th>Category</th><th>Source</th><th>File</th><th>Title</th><th>Description</th><th>Link</th><th>Filed Date</th>
+                <th>Category</th><th>Source</th><th>File</th><th>Title</th><th>Description</th><th>Link</th><th>Pub Date</th>
             </tr></thead>
             <tbody>${entries.map(e => `<tr>
                 <td>${filingBadge(e.filing_category, e.filing_score)}</td>
@@ -477,7 +477,7 @@ async function loadStockEntries(symbol) {
                 <td>${escapeHtml(e.title)}</td>
                 <td class="desc-cell" title="${escapeHtml(e.description)}">${escapeHtml(e.description)}</td>
                 <td>${e.link ? `<a href="${escapeHtml(e.link)}" target="_blank" rel="noopener noreferrer">View Filing</a>` : '-'}</td>
-                <td class="date-cell">${formatDate(e.fetch_time)}</td>
+                <td class="date-cell">${formatDate(e.pub_date || e.fetch_time)}</td>
             </tr>`).join('')}</tbody></table>`;
         container.innerHTML = html;
         stockEntriesCache[symbol] = html;

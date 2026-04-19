@@ -179,10 +179,10 @@ def get_latest_signals(limit: int = 50) -> List[Dict]:
         # Fall back to raw_5min_snapshots
         cursor.execute(f"""
             SELECT TOP {int(limit)} s.symbol, s.data_source, s.source_file, s.fetch_timestamp, s.created_at,
-                   cm.company_name
+                   s.pub_date, cm.company_name
             FROM raw_5min_snapshots s
             LEFT JOIN company_master cm ON s.symbol = cm.symbol
-            ORDER BY s.created_at DESC
+            ORDER BY s.pub_date DESC
         """)
         
         signals = []
@@ -193,7 +193,7 @@ def get_latest_signals(limit: int = 50) -> List[Dict]:
                 'source_file': row['source_file'] or '',
                 'score': 0,
                 'explanation': row['company_name'] or '',
-                'timestamp': _fmt_ist(row['created_at'] or row['fetch_timestamp']),
+                'timestamp': _fmt_ist(row['pub_date'] or row['created_at'] or row['fetch_timestamp']),
                 'status': 'INFO'
             })
         
@@ -277,8 +277,8 @@ def get_top_stocks(page: int = 1, per_page: int = 50, search: str = '') -> Dict:
         cursor.execute("""
             SELECT s.symbol, cm.company_name,
                    COUNT(*) as entry_count,
-                   MIN(s.created_at) as first_seen,
-                   MAX(s.created_at) as last_seen
+                   MIN(COALESCE(s.pub_date, s.created_at)) as first_seen,
+                   MAX(COALESCE(s.pub_date, s.created_at)) as last_seen
             FROM raw_5min_snapshots s
             LEFT JOIN company_master cm ON s.symbol = cm.symbol
             GROUP BY s.symbol, cm.company_name
@@ -354,7 +354,7 @@ def get_rss_entries(page: int = 1, per_page: int = 50, search: str = '') -> Dict
             like = f'%{search}%'
             cursor.execute(f"""
                 SELECT s.id, s.symbol, s.data_source, s.source_file, s.fetch_timestamp, s.created_at,
-                       cm.company_name,
+                       s.pub_date, cm.company_name,
                        s.insider_buys, s.insider_sells, s.corporate_action,
                        s.title, s.link, s.description,
                        s.filing_category, s.filing_score
@@ -367,7 +367,7 @@ def get_rss_entries(page: int = 1, per_page: int = 50, search: str = '') -> Dict
         else:
             cursor.execute(f"""
                 SELECT s.id, s.symbol, s.data_source, s.source_file, s.fetch_timestamp, s.created_at,
-                       cm.company_name,
+                       s.pub_date, cm.company_name,
                        s.insider_buys, s.insider_sells, s.corporate_action,
                        s.title, s.link, s.description,
                        s.filing_category, s.filing_score
@@ -389,6 +389,7 @@ def get_rss_entries(page: int = 1, per_page: int = 50, search: str = '') -> Dict
                 'insider_buys': row['insider_buys'] or 0,
                 'insider_sells': row['insider_sells'] or 0,
                 'fetch_time': _fmt_ist(row['fetch_timestamp']),
+                'pub_date': _fmt_ist(row['pub_date']),
                 'created_at': _fmt_ist(row['created_at']),
                 'title': row['title'] or '',
                 'link': row['link'] or '',
@@ -406,6 +407,7 @@ def get_rss_entries(page: int = 1, per_page: int = 50, search: str = '') -> Dict
             'total_pages': (total + per_page - 1) // per_page
         }
     except Exception as e:
+        logger.error(f"get_rss_entries error: {e}", exc_info=True)
         return {'data': [], 'total': 0, 'page': 1, 'per_page': per_page, 'total_pages': 0}
 
 def get_companies(page: int = 1, per_page: int = 50, search: str = '') -> Dict:
@@ -587,10 +589,10 @@ def api_entries_by_symbol(symbol):
         cursor.execute("""
             SELECT TOP 50 s.id, s.symbol, s.title, s.link, s.description,
                    s.data_source, s.source_file, s.fetch_timestamp, s.created_at,
-                   s.corporate_action, s.filing_category, s.filing_score
+                   s.pub_date, s.corporate_action, s.filing_category, s.filing_score
             FROM raw_5min_snapshots s
             WHERE s.symbol = ?
-            ORDER BY s.created_at DESC
+            ORDER BY COALESCE(s.pub_date, s.created_at) DESC
         """, (symbol,))
         entries = []
         for row in _rows_to_dicts(cursor):
@@ -603,6 +605,7 @@ def api_entries_by_symbol(symbol):
                 'source': row['data_source'] or 'RSS',
                 'source_file': row['source_file'] or '',
                 'corporate_action': row['corporate_action'] or '',
+                'pub_date': _fmt_ist(row['pub_date']),
                 'fetch_time': _fmt_ist(row['fetch_timestamp']),
                 'created_at': _fmt_ist(row['created_at']),
                 'filing_category': row['filing_category'] or '',
