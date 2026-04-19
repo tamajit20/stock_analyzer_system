@@ -35,8 +35,6 @@ services:
       # host.docker.internal resolves to the Windows host machine
       DB_SERVER:        "host.docker.internal,1433"
       DB_NAME:          "${DB_NAME:-StockAnalyzerDB}"
-      DB_USER:          "${DB_USER}"
-      DB_PASSWORD:      "${DB_PASSWORD}"
       DATA_SOURCE_ROOT: /data/files
       RSS_FEEDS_DIR:    /app/rss_feeds
     volumes:
@@ -59,8 +57,6 @@ services:
     environment:
       DB_SERVER:        "host.docker.internal,1433"
       DB_NAME:          "${DB_NAME:-StockAnalyzerDB}"
-      DB_USER:          "${DB_USER}"
-      DB_PASSWORD:      "${DB_PASSWORD}"
       DATA_SOURCE_ROOT: /data/files
       RSS_FEEDS_DIR:    /app/rss_feeds
     command: ["python", "-u", "dashboard_server.py"]

@@ -120,6 +120,7 @@ class SQLServerConnection:
                 f"SERVER={self.server};"
                 f"DATABASE={self.database};"
                 f"Trusted_Connection=yes;"
+                f"TrustServerCertificate=yes;"
             )
         logger.info(f"Connection string: DRIVER={driver};SERVER={self.server};DATABASE={self.database};Auth={'SQL' if self.username else 'Windows'}")
         return self.connection_string
@@ -254,8 +255,15 @@ class CompanyModel:
     def add_or_update(self, symbol: str, company_name: str, sector: str = None,
                       industry: str = None, market_cap_crores: float = None,
                       exchange: str = None, isin: str = None,
-                      bse_code: int = None, nse_code: int = None, **kwargs) -> int:
-        """Create or update company record"""
+                      bse_code: int = None, nse_code: int = None,
+                      company_name_fallback: str = None, **kwargs) -> int:
+        """Create or update company record.
+        
+        company_name: official CSV name — if provided, always overwrites stored value.
+                      if None, COALESCE keeps the existing stored name.
+        company_name_fallback: used only for new inserts when company_name is also None.
+        """
+        insert_name = company_name or company_name_fallback or 'Unknown'
         try:
             sql = """
             MERGE INTO company_master AS target
@@ -263,7 +271,7 @@ class CompanyModel:
             ON target.symbol = source.symbol
             WHEN MATCHED THEN
                 UPDATE SET 
-                    company_name = ?,
+                    company_name = COALESCE(?, company_name),
                     sector = COALESCE(?, sector),
                     industry = COALESCE(?, industry),
                     market_cap_crores = COALESCE(?, market_cap_crores),
@@ -277,7 +285,7 @@ class CompanyModel:
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, SYSDATETIME(), SYSDATETIME());
             """
             self.db.execute(sql, (symbol, company_name, sector, industry, market_cap_crores, exchange, isin, bse_code, nse_code,
-                                  symbol, company_name, sector, industry, market_cap_crores, exchange, isin, bse_code, nse_code))
+                                  symbol, insert_name, sector, industry, market_cap_crores, exchange, isin, bse_code, nse_code))
             self.db.commit()
             logger.debug(f"Company record created/updated: {symbol}")
         except Exception as e:

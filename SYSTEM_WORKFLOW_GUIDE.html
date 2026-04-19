@@ -269,6 +269,29 @@
 
 <div class="container">
 
+    <!-- STEP-BY-STEP PARSING LOGIC (DETAILED) -->
+    <div class="section">
+        <h2>Step-by-Step Parsing Logic</h2>
+        <ol>
+            <li><strong>Download RSS Feeds:</strong> Every 5 minutes, the system fetches XML feeds from 25 sources (NSE & BSE).</li>
+            <li><strong>Scan & Sync:</strong> New or changed files are detected in sync folders. Already-processed files are skipped using MD5 hashes.</li>
+            <li><strong>Parse XML:</strong> Each XML file is parsed to extract all RSS entries. For each entry:
+                <ul>
+                    <li>Extracts: <strong>title, link, description, pub_date, symbol</strong></li>
+                    <li>Tags with <strong>exchange</strong> (NSE/BSE) and <strong>source filename</strong></li>
+                    <li>For BSE, scripcode is used for symbol lookup; for NSE, symbol is decoded from URL/title</li>
+                </ul>
+            </li>
+            <li><strong>De-duplication:</strong> Duplicate entries (same symbol + link) are removed across all files.</li>
+            <li><strong>Download Filing Document:</strong> For each unique entry, the system downloads the actual filing (PDF/XML/ZIP/HTML, up to 10 MB), extracts up to 5,000 characters of text, and archives the file.</li>
+            <li><strong>XBRL Parsing (if applicable):</strong> If the filing is a structured XBRL, a specialized parser extracts business metrics (e.g., insider trades, shareholding %, governance scores, order wins, etc.).</li>
+            <li><strong>Classification:</strong> The filing is classified into business categories using 30+ keyword rules and 12 deep analyzers (e.g., Credit Rating, Board Meeting, Buyback, Order Win, etc.).</li>
+            <li><strong>Scoring:</strong> Each filing is assigned a score (0–100) based on its business impact, with time decay applied for older filings.</li>
+            <li><strong>Store in Database:</strong> All extracted and computed data is saved in the database for further analysis and dashboard display.</li>
+        </ol>
+        <p><strong>All steps are fully automated and repeat every 5 minutes.</strong></p>
+    </div>
+
     <!-- OVERVIEW -->
     <div class="section">
         <h2>What Does This System Do?</h2>
@@ -410,30 +433,54 @@
         </div>
     </div>
 
-    <!-- FILING CLASSIFICATION -->
-    <div class="section">
-        <h2>How Filings Are Classified &amp; Scored</h2>
-        <p>When the system downloads a filing from its link, it runs the content through <strong>30+ keyword rules</strong> and <strong>9 deep category analyzers</strong>:</p>
 
+    <!-- FILING PARSING & CLASSIFICATION -->
+    <div class="section">
+        <h2>How Filings Are Parsed, Classified & Scored</h2>
+        <p>
+            <strong>Parsing Logic (Business Terms):</strong><br>
+            The system reads each RSS or XBRL filing and extracts key business information using a multi-step process:
+        </p>
+        <ul>
+            <li><strong>RSS/XML Parsing:</strong> Extracts title, link, description, publication date, and symbol from each entry. For BSE, it uses scrip codes and for NSE, it decodes symbols from URLs or titles. This ensures every filing is mapped to the correct company.</li>
+            <li><strong>Filing Download:</strong> For each filing link, the system downloads the actual document (PDF, XML, ZIP, or HTML) and extracts text for analysis:
+                <ul>
+                    <li><strong>PDFs:</strong> Only the <strong>first 5 pages</strong> are extracted (up to 5,000 characters).</li>
+                    <li><strong>XML and ZIP:</strong> Parsed <strong>completely</strong> (all content is extracted and analyzed).</li>
+                    <li><strong>HTML:</strong> Text is extracted after removing tags.</li>
+                </ul>
+                All files are archived for traceability.
+            </li>
+            <li><strong>XBRL Structured Data:</strong> Specialized parsers extract real numbers from XBRL filings, such as insider trading quantities, shareholding patterns, related party transactions, BRSR (sustainability) scores, voting results, board meeting agendas, management changes, and more. Each parser is tailored to a filing type and maps extracted values to business metrics (e.g., promoter holding %, FII %, governance score, order win amount).</li>
+            <li><strong>De-duplication:</strong> The system removes duplicate filings using a combination of symbol and link, ensuring only unique events are processed.</li>
+            <li><strong>Archiving:</strong> All processed files are archived by date and type, and their status is tracked in the database for full auditability.</li>
+        </ul>
+        <p>
+            <strong>Classification & Scoring (Business Terms):</strong><br>
+            Each filing is classified into business categories using 30+ keyword rules and 12 deep category analyzers. The system assigns a score (0–100) based on the business impact:
+        </p>
         <table>
             <thead>
                 <tr><th>Analyzer</th><th>What It Detects</th><th>Score Range</th></tr>
             </thead>
             <tbody>
-                <tr><td>Credit Rating</td><td>Upgrade / Downgrade / Reaffirmation / Default / Withdrawn + outlook</td><td>15–90</td></tr>
-                <tr><td>Board Meeting</td><td>High-impact agenda: fund raising, buyback, dividend, acquisition</td><td>+5 to +15 boost</td></tr>
+                <tr><td>Credit Rating</td><td>Upgrade, Downgrade, Default, Reaffirmation, Withdrawn, Outlook</td><td>15–90</td></tr>
+                <tr><td>Board Meeting</td><td>Fund raising, buyback, dividend, acquisition, financial results</td><td>+5 to +15 boost</td></tr>
                 <tr><td>Buyback</td><td>Number of shares bought back</td><td>60–85</td></tr>
-                <tr><td>Order Win</td><td>Order value: ≥₹100 Cr (90), ₹10-100 Cr (80), &lt;₹10 Cr (65)</td><td>65–90</td></tr>
-                <tr><td>Promoter Pledge</td><td>Release (70) vs Creation (25) vs NDU (40)</td><td>25–70</td></tr>
-                <tr><td>Financial Results</td><td>Profit &amp; Growth (85) vs Loss &amp; Decline (55)</td><td>55–85</td></tr>
+                <tr><td>Order Win</td><td>Order value: ≥₹100 Cr (90), ₹10–100 Cr (80), &lt;₹10 Cr (65)</td><td>65–90</td></tr>
+                <tr><td>Promoter Pledge</td><td>Release (70), Creation (25), NDU (40)</td><td>25–70</td></tr>
+                <tr><td>Financial Results</td><td>Profit & Growth (85), Loss & Decline (55)</td><td>55–85</td></tr>
                 <tr><td>Dividend</td><td>Interim (72), Final (72), Special (78), Declared (75)</td><td>72–78</td></tr>
-                <tr><td>Director Change</td><td>Routine (42) vs Key Resignation (50) vs Open Offer (60)</td><td>42–60</td></tr>
-                <tr><td>Rumour</td><td>Confirmed (60) vs Denied (45)</td><td>45–60</td></tr>
+                <tr><td>Director Change</td><td>Routine (42), Key Resignation (50), Open Offer (60)</td><td>42–60</td></tr>
+                <tr><td>Rumour</td><td>Confirmed (60), Denied (45)</td><td>45–60</td></tr>
+                <tr><td>Insider Trading</td><td>Promoter/Director buy/sell, value, sentiment</td><td>0–70</td></tr>
+                <tr><td>Shareholding Pattern</td><td>Promoter, FII, DII %</td><td>0–45</td></tr>
+                <tr><td>BRSR & Governance</td><td>ESG score, complaints, policy coverage, violations</td><td>0–44</td></tr>
             </tbody>
         </table>
-
-        <h3>Time Decay — Older News Matters Less</h3>
-        <p>Every filing score is multiplied by a time decay factor based on its age:</p>
+        <p>
+            <strong>Time Decay:</strong> Older filings are less relevant. Scores are automatically reduced as filings age, so only recent news has a strong impact on signals.
+        </p>
         <table>
             <thead><tr><th>Age of Filing</th><th>Score Multiplier</th><th>Example: Score 80 becomes</th></tr></thead>
             <tbody>
@@ -444,36 +491,47 @@
                 <tr><td>2+ years</td><td><span class="badge badge-red">× 0.05</span> (nearly irrelevant)</td><td>4</td></tr>
             </tbody>
         </table>
+        <p>
+            <strong>Business Summary:</strong> The parsing and scoring logic is designed to mimic how a human analyst would read, interpret, and prioritize regulatory filings, but does so automatically, consistently, and at scale.
+        </p>
     </div>
 
     <!-- SIGNAL SCORING -->
     <div class="section">
-        <h2>How Buy/Sell Signals Are Generated</h2>
-        <p>The system combines <strong>4 factors</strong> with different weights:</p>
-
-        <table>
-            <thead><tr><th>Factor</th><th>Weight</th><th>What It Measures</th></tr></thead>
-            <tbody>
-                <tr><td>🏢 Insider Activity</td><td><strong>30%</strong></td><td>Are directors and promoters buying or selling shares?</td></tr>
-                <tr><td>📈 Financial Health</td><td><strong>25%</strong></td><td>Revenue, profit, EPS growth, margins, debt levels</td></tr>
-                <tr><td>🌍 FII Holdings</td><td><strong>25%</strong></td><td>Are foreign institutional investors entering or exiting?</td></tr>
-                <tr><td>🏛️ Governance</td><td><strong>20%</strong></td><td>BRSR score, related-party transactions, regulatory violations</td></tr>
-            </tbody>
-        </table>
-
-        <h3>Time Window Weighting</h3>
-        <p>Recent data matters more than old data:</p>
-        <table>
-            <thead><tr><th>Window</th><th>Weight</th><th>Meaning</th></tr></thead>
-            <tbody>
-                <tr><td>Last 2 days</td><td><strong>40%</strong></td><td>Most recent news matters most</td></tr>
-                <tr><td>Last 7 days</td><td><strong>30%</strong></td><td>Confirmed trends</td></tr>
-                <tr><td>Last 30 days</td><td><strong>20%</strong></td><td>Medium-term context</td></tr>
-                <tr><td>Last 90 days</td><td><strong>10%</strong></td><td>Background context</td></tr>
-            </tbody>
-        </table>
-
-        <h3>Signal Classification</h3>
+        <h2>How Buy/Sell Signals & Top Stocks Are Calculated</h2>
+        <h3>Signal Scoring System (Step by Step)</h3>
+        <ol>
+            <li><strong>Component Scores:</strong> For each stock, the system calculates five component scores (Insider, Financial, FII, Governance, Filing) using the latest filings and XBRL data.</li>
+            <li><strong>Normalization:</strong> Each component is normalized to a 0–100 scale based on its theoretical maximum impact.</li>
+            <li><strong>Weighting:</strong> The normalized scores are combined using these weights:
+                <ul>
+                    <li>Insider Activity: <strong>25%</strong></li>
+                    <li>Financial Health: <strong>25%</strong></li>
+                    <li>FII Holdings: <strong>20%</strong></li>
+                    <li>Governance: <strong>15%</strong></li>
+                    <li>Filing Classification: <strong>15%</strong></li>
+                </ul>
+            </li>
+            <li><strong>Recency Weighting:</strong> Recent data is weighted more heavily (last 2 days: 40%, last 7 days: 30%, last 30 days: 20%, last 90 days: 10%).</li>
+            <li><strong>Historical Adjustment:</strong> Trends over the last 60 days (e.g., consistent insider buying, FII inflows, strong filings) can boost or reduce the score by up to ±15 points.</li>
+            <li><strong>Final Score:</strong> The total score (0–100) is used to classify the signal:
+                <ul>
+                    <li><span class="badge badge-green">BUY STRONG</span> (85–100): Very high confidence</li>
+                    <li><span class="badge badge-green">BUY</span> (75–84): Strong positive</li>
+                    <li><span class="badge badge-yellow">HOLD</span> (50–74): Mixed signals</li>
+                    <li><span class="badge badge-orange">WATCH</span> (30–49): Monitor closely</li>
+                    <li><span class="badge badge-red">SELL</span> (0–29): Negative indicators</li>
+                </ul>
+            </li>
+        </ol>
+        <h3>How Top Stocks Are Ranked</h3>
+        <ul>
+            <li><strong>Top Stocks</strong> on the dashboard are ranked by their <strong>filing score</strong> (the impact and recency of their latest filings).</li>
+            <li>Filing score is a blend of the best recent filing and the average score of all filings in the last 30 days, with more recent filings weighted higher.</li>
+            <li>Stocks with the highest filing scores are shown as "Top Stocks" — these are the companies with the most impactful, positive, and recent regulatory news.</li>
+            <li>Each stock's <strong>Signal Score</strong> is also shown, which is the composite score described above (combining all business factors).</li>
+            <li>All scores and rankings are updated every 5 minutes and are fully auditable via the dashboard API endpoints.</li>
+        </ul>
         <div class="signal-bar">
             <div class="sb-sell">0–29 SELL</div>
             <div class="sb-watch">30–49 WATCH</div>
@@ -491,6 +549,7 @@
                 <tr><td>0–29</td><td><span class="badge badge-red">SELL</span></td><td>Negative indicators dominate</td></tr>
             </tbody>
         </table>
+        <p><strong>All logic is transparent and can be reviewed in the dashboard for every stock.</strong></p>
     </div>
 
     <!-- DATA PYRAMID -->

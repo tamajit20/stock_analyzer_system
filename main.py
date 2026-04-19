@@ -49,6 +49,7 @@ from filing_downloader import extract_filing_content, parse_xbrl_structured_data
 from analysis.signal_scorer import SignalScorer, SignalClassifier, SignalExplainer
 from alerts.alert_manager import AlertManager, AlertFilter, AlertLogger
 from scheduler.scheduler import SchedulerManager
+from symbol_lookup import get_symbol_lookup as _get_symbol_lookup
 from utils.helpers import (
     setup_logging,
     SyncCycleTimer,
@@ -291,10 +292,16 @@ class StockAnalyzerApp:
                 try:
                     symbol = record.get("symbol")
                     if symbol:
-                        # Ensure company in master (with exchange source)
+                        # Use official company name from NSE master CSV when available
+                        # (always overwrites RSS-title garbage in company_master).
+                        # When not found in CSV, pass None so the DB COALESCE keeps
+                        # any existing stored name rather than overwriting with an RSS title.
+                        _lu = _get_symbol_lookup()
+                        csv_name = _lu.get_company_name(symbol) if _lu else None
                         company_model.add_or_update(
                             symbol=symbol,
-                            company_name=record.get("title", "Unknown"),
+                            company_name=csv_name,  # None if not in CSV — COALESCE keeps existing
+                            company_name_fallback=record.get("title", "Unknown"),  # only for new inserts
                             exchange=record.get("_exchange"),
                         )
 

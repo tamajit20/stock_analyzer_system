@@ -1356,11 +1356,19 @@ def parse_xbrl_structured_data(url: str) -> Optional[dict]:
         try:
             root = ET.fromstring(text)
             tags = set(elem.tag.split('}')[-1] if '}' in elem.tag else elem.tag for elem in root.iter())
-            logger.warning(f"Unknown XBRL/XML schema for {url}. Tags: {sorted(tags)}")
-            _log_file_issue(url, 'xml', 'unknown_schema', f'Unknown XML schema. Tags: {sorted(tags)}', text[:200])
+            tag_list = sorted(tags)
+            logger.warning(f"Unknown XBRL/XML schema for {url}. Tags: {tag_list}")
+            # Log the file issue with tag names in the message for dashboard visibility
+            _log_file_issue(
+                url,
+                'xml',
+                'unknown_schema',
+                'Unknown XML schema. Tag names: ' + ', '.join(tag_list),
+                text[:200]
+            )
             # Return all tag text as a dict for later review
             all_text = { (elem.tag.split('}')[-1] if '}' in elem.tag else elem.tag): (elem.text or '').strip() for elem in root.iter() if (elem.text or '').strip() }
-            return {"_raw_text": text[:MAX_TEXT_LENGTH], "_all_tags": sorted(tags), "_all_text": all_text}
+            return {"_raw_text": text[:MAX_TEXT_LENGTH], "_all_tags": tag_list, "_all_text": all_text}
         except ET.ParseError:
             # Check if it's a PDF (binary magic bytes %PDF)
             if data[:4] == b'%PDF':
@@ -1377,20 +1385,11 @@ def parse_xbrl_structured_data(url: str) -> Optional[dict]:
         return None
 
 # ---------------------------------------------------------------------------
-# File Issue Logging
-# ---------------------------------------------------------------------------
-# ---------------------------------------------------------------------------
 # File Issue Logging (to database)
 # ---------------------------------------------------------------------------
 from database.models_sqlserver import SQLServerConnection, FileIssueModel
 _file_issue_db = None
 _logged_issues_cache: set = set()  # (url, issue_type) — cleared each sync cycle by main.py
-
-def _log_file_issue(url, file_type, issue_type, message, sample):
-    global _file_issue_db
-    # Deduplicate within one sync cycle — avoids double-logging the same URL/issue
-    # if it appears in multiple RSS feed items in the same run.
-    # download_failed is always logged so every failed attempt is recorded.
 
 def _log_file_issue(url, file_type, issue_type, message, sample):
     global _file_issue_db

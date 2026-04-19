@@ -27,6 +27,7 @@ class SymbolLookup:
         self._partial: Dict[str, str] = {}      # shorter form -> symbol
         self._isin_to_symbol: Dict[str, str] = {}  # ISIN -> NSE symbol
         self._scripcode_to_symbol: Dict[str, str] = {}  # BSE scripcode -> NSE symbol
+        self._symbol_to_name: Dict[str, str] = {}  # symbol -> official company name
         self._loaded = False
         self._csv_path = csv_path
         self._load()
@@ -48,6 +49,7 @@ class SymbolLookup:
                         if symbol and name:
                             norm = self._normalize(name)
                             self._exact[norm] = symbol
+                            self._symbol_to_name[symbol] = name  # store official name
                             # Also index shorter forms
                             short = self._shorten(norm)
                             if short and short != norm:
@@ -94,6 +96,10 @@ class SymbolLookup:
     def lookup_by_scripcode(self, scripcode: str) -> Optional[str]:
         """Look up NSE symbol by BSE scripcode."""
         return self._scripcode_to_symbol.get(scripcode.strip())
+
+    def get_company_name(self, symbol: str) -> Optional[str]:
+        """Get the official company name for a symbol from the NSE master list."""
+        return self._symbol_to_name.get(symbol.strip().upper())
 
     @staticmethod
     def _normalize(name: str) -> str:
