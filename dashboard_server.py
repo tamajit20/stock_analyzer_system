@@ -316,7 +316,7 @@ def get_top_stocks(page: int = 1, per_page: int = 50, search: str = '') -> Dict:
         cursor.execute("""
             SELECT s.symbol, s.title, s.description, s.link,
                    s.filing_category, s.filing_score, s.fetch_timestamp,
-                   s.filing_content, s.data_source, s.source_file
+                   s.filing_content, s.data_source, s.source_file, s.pub_date
             FROM raw_5min_snapshots s
             ORDER BY s.symbol
         """)
@@ -332,7 +332,8 @@ def get_top_stocks(page: int = 1, per_page: int = 50, search: str = '') -> Dict:
                 'title': row['title'] or '',
                 'description': row['description'] or '',
                 'link': row['link'] or '',
-                'fetch_timestamp': row['fetch_timestamp'],  # keep raw datetime for time decay calculation
+                'pub_date': row.get('pub_date'),
+                'fetch_timestamp': row['fetch_timestamp'],
                 'filing_content': row['filing_content'] or '',
             })
             src = (row['data_source'] or '').upper()
@@ -1124,7 +1125,7 @@ def api_action_feed():
         # Pledge" = 3261 rows — a Python-side TOP 500 would drop Insider Trading).
         t1_days = min(days, 7)
         t1_filters = [
-            f"s.fetch_timestamp >= DATEADD(DAY, -{t1_days}, GETDATE())",
+            f"COALESCE(s.pub_date, s.fetch_timestamp) >= DATEADD(DAY, -{t1_days}, GETDATE())",
             "s.filing_category IS NOT NULL",
             "s.filing_score > 0",
         ]

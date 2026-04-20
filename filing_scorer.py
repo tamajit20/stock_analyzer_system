@@ -447,6 +447,16 @@ def classify_filing(title: str, description: str, link: str, content: str = '', 
     return "Unclassified", FALLBACK_SCORES["unclassified"]
 
 
+def _base_category(cat: str) -> str:
+    """Normalise to base category for dedup.
+
+    BSE and NSE often classify the same event at different detail levels:
+      'Dividend - Final (₹24/sh)' and 'Dividend' are the same event.
+    Split on ' - ' and return just the first part so both map to 'Dividend'.
+    """
+    return cat.split(' - ', 1)[0].strip() if ' - ' in cat else cat
+
+
 def _time_decay(filing_date_str, now: datetime = None) -> float:
     """
     Calculate a decay multiplier (0.0 to 1.0) based on filing age.
@@ -506,10 +516,16 @@ def calculate_stock_rating(entries: list, face_value: float = None) -> dict:
         }
     
     now = _now_ist()
-    scored_entries = []
     categories = {}
     high_value_count = 0
     hv_threshold = RATING_FORMULA["high_value_threshold"]
+
+    # De-duplicate: BSE and NSE both file the same corporate event, so the
+    # same Dividend / Financial Result often appears 2-4 times.  Keep only
+    # the *best* effective score per filing_category so duplicates don't
+    # inflate the weighted average.
+    best_per_cat: dict = {}  # base_category → best effective_score
+    all_effective_scores: list = []  # every score (for volume counting)
     
     for entry in entries:
         cat, raw_score = classify_filing(
@@ -519,21 +535,30 @@ def calculate_stock_rating(entries: list, face_value: float = None) -> dict:
             entry.get('filing_content', ''),
             face_value,
         )
-        decay = _time_decay(entry.get('fetch_timestamp', ''), now)
+        decay = _time_decay(entry.get('pub_date') or entry.get('fetch_timestamp', ''), now)
         effective_score = round(raw_score * decay, 1)
         
-        scored_entries.append(effective_score)
+        all_effective_scores.append(effective_score)
         categories[cat] = categories.get(cat, 0) + 1
         if effective_score >= hv_threshold:
             high_value_count += 1
+
+        # Keep only the best score per *base* category (de-dup BSE/NSE
+        # duplicates even when sub-classification differs, e.g.
+        # 'Dividend - Final (₹24/sh)' vs 'Dividend').
+        base = _base_category(cat)
+        if base not in best_per_cat or effective_score > best_per_cat[base]:
+            best_per_cat[base] = effective_score
+
+    # Use de-duped scores for rating calculation
+    scored_entries = sorted(best_per_cat.values(), reverse=True)
     
     # Rating formula:
-    # 1. Weighted average of top effective scores
-    sorted_scores = sorted(scored_entries, reverse=True)
-    top_n = min(RATING_FORMULA["top_n"], len(sorted_scores))
+    # 1. Weighted average of top de-duped scores (one per category)
+    top_n = min(RATING_FORMULA["top_n"], len(scored_entries))
     weights = RATING_FORMULA["weights"][:top_n]
-    weighted_sum = sum(s * w for s, w in zip(sorted_scores[:top_n], weights))
-    weighted_avg = weighted_sum / sum(weights[:top_n])
+    weighted_sum = sum(s * w for s, w in zip(scored_entries[:top_n], weights))
+    weighted_avg = weighted_sum / sum(weights[:top_n]) if weights else 0
     
     # 2. Diversity bonus: distinct high-value categories
     high_cats = set()
@@ -545,19 +570,26 @@ def calculate_stock_rating(entries: list, face_value: float = None) -> dict:
             entry.get('filing_content', ''),
             face_value,
         )
-        decay = _time_decay(entry.get('fetch_timestamp', ''), now)
+        decay = _time_decay(entry.get('pub_date') or entry.get('fetch_timestamp', ''), now)
         if raw_score * decay >= hv_threshold:
-            high_cats.add(cat)
+            high_cats.add(_base_category(cat))
     diversity_bonus = min(
         len(high_cats) * RATING_FORMULA["diversity_bonus_per_category"],
         RATING_FORMULA["diversity_bonus_max"],
     )
     
-    # 3. Volume bonus: only count recent filings
-    recent_count = sum(
-        1 for e in entries
-        if _time_decay(e.get('fetch_timestamp', ''), now) >= RATING_FORMULA["recent_decay_threshold"]
-    )
+    # 3. Volume bonus: count distinct categories with recent activity
+    #    (not raw filing count — duplicates from BSE/NSE shouldn't boost score)
+    recent_cats = set()
+    for e in entries:
+        d = _time_decay(e.get('pub_date') or e.get('fetch_timestamp', ''), now)
+        if d >= RATING_FORMULA["recent_decay_threshold"]:
+            cat, _ = classify_filing(
+                e.get('title', ''), e.get('description', ''),
+                e.get('link', ''), e.get('filing_content', ''), face_value,
+            )
+            recent_cats.add(_base_category(cat))
+    recent_count = len(recent_cats)
     volume_bonus = min(
         recent_count * RATING_FORMULA["volume_bonus_per_filing"],
         RATING_FORMULA["volume_bonus_max"],
@@ -578,10 +610,10 @@ def calculate_stock_rating(entries: list, face_value: float = None) -> dict:
     else:
         rating_label = "Very Low"
     
-    # Activity level (based on recent filings only)
-    if recent_count >= 15:
+    # Activity level (based on distinct recent categories)
+    if recent_count >= 8:
         activity_level = "Very Active"
-    elif recent_count >= 8:
+    elif recent_count >= 5:
         activity_level = "Active"
     elif recent_count >= 3:
         activity_level = "Moderate"
@@ -602,5 +634,5 @@ def calculate_stock_rating(entries: list, face_value: float = None) -> dict:
         'weighted_avg': round(weighted_avg, 1),
         'diversity_bonus': round(diversity_bonus, 1),
         'volume_bonus': round(volume_bonus, 1),
-        'top_scores': sorted_scores[:top_n],
+        'top_scores': scored_entries[:top_n],
     }

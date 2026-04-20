@@ -57,6 +57,22 @@ class SignalScorer:
                 logger.warning(f"No recent data for {symbol}")
                 return 0, {}
 
+            # Assign pub_date decay weight to each snapshot (exponential, half-life=90 days).
+            # RSS feeds sometimes re-surface old articles (e.g. a 2023 Buyback) with a
+            # fresh fetch_timestamp. Scoring components that use _decay_weight will
+            # automatically down-weight stale content — old data fades toward 0 instead
+            # of being cut off sharply.
+            _now_ts = _now_ist()
+            for _s in recent_snapshots:
+                _raw_d = _s.get("pub_date") or _s.get("fetch_timestamp")
+                if _raw_d is not None:
+                    if not isinstance(_raw_d, datetime):
+                        _raw_d = datetime.strptime(str(_raw_d)[:19], "%Y-%m-%d %H:%M:%S")
+                    _age = max(0, (_now_ts - _raw_d).days)
+                    _s["_decay_weight"] = 2.0 ** (-_age / 90.0)
+                else:
+                    _s["_decay_weight"] = 1.0
+
             # Get historical data — use the full retention window so no
             # stored data is wasted (90 days daily, 26 weeks weekly).
             daily_history = self._safe_fetch_archive(
@@ -421,26 +437,41 @@ class SignalScorer:
                 score += GOVERNANCE_SCORING["dividend_pct_below_50"]
 
         # Corporate action bonus (order wins, fund raising, dividend, etc.)
+        # Apply pub_date decay so old corporate actions don't inflate governance score.
         corp_action = latest.get("corporate_action") or ""
         if corp_action:
             action_lower = corp_action.lower()
             if "order win" in action_lower or "fund raising" in action_lower or "dividend" in action_lower:
-                score += GOVERNANCE_SCORING.get("positive_corporate_action_bonus", 5)
+                _corp_decay = latest.get("_decay_weight", 1.0)
+                score += GOVERNANCE_SCORING.get("positive_corporate_action_bonus", 5) * _corp_decay
 
         return max(0, min(100, score))
 
+    @staticmethod
+    def _base_category(cat: str) -> str:
+        """Normalise to base category for dedup (split on ' - ')."""
+        return cat.split(' - ', 1)[0].strip() if cat and ' - ' in cat else (cat or '')
+
     def _calculate_filing_score(self, snapshots: List[Dict]) -> float:
         """Calculate filing-based score from classified filings (0-100).
-        Uses only actual filing_score values from RSS data — no artificial inflation."""
+        De-duplicates BSE/NSE copies by keeping only the best score per base category."""
         if not snapshots:
             return 0
 
-        # Get all filing scores (skip None/0)
-        filing_scores = [
-            float(s["filing_score"])
-            for s in snapshots
-            if s.get("filing_score") and float(s["filing_score"]) > 0
-        ]
+        # De-dup: BSE and NSE both file the same corporate event.  Group by
+        # base category (e.g. "Dividend - Final (₹24/sh)" → "Dividend") and
+        # keep only the highest decay-weighted score per group.
+        best_per_cat: dict = {}  # base_category → best effective score
+        for s in snapshots:
+            raw = s.get("filing_score")
+            if not raw or float(raw) <= 0:
+                continue
+            eff = float(raw) * s.get("_decay_weight", 1.0)
+            base = self._base_category(s.get("filing_category", ""))
+            if base not in best_per_cat or eff > best_per_cat[base]:
+                best_per_cat[base] = eff
+
+        filing_scores = list(best_per_cat.values())
         if not filing_scores:
             return 0
 

@@ -498,7 +498,8 @@ FILING_RULES_CONFIG = [
     # Very High Value (80-100)
     ("Insider Trading - Buy", 95, ["insider buy"], []),
     ("Buyback", 85, ["buy-back", "buyback", "purpose:buy back"], []),
-    ("Stock Split/Bonus", 85, ["face value split", "sub-division", "purpose:bonus"], []),
+    ("Bonus Issue", 60, ["purpose:bonus"], []),
+    ("Stock Split", 45, ["face value split", "sub-division"], []),
     ("IPO Filing", 80, ["filled adv for its ipo", "filled prosp for its ipo", "ipo"], []),
     # High Value (60-79)
     ("Financial Results", 75, ["period end date", "quarter ending", "financial result", "period ended"], ["financialresult"]),
@@ -655,10 +656,10 @@ RATING_FORMULA = {
     "top_n": 5,
     "weights": [3, 2.5, 2, 1.5, 1],
     "high_value_threshold": 60,
-    "diversity_bonus_per_category": 3,
-    "diversity_bonus_max": 15,
+    "diversity_bonus_per_category": 2,
+    "diversity_bonus_max": 10,
     "volume_bonus_per_filing": 0.5,
-    "volume_bonus_max": 10,
+    "volume_bonus_max": 5,
     "recent_decay_threshold": 0.5,     # decay >= this counts as "recent"
 }
 
