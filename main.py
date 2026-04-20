@@ -298,11 +298,15 @@ class StockAnalyzerApp:
                         # any existing stored name rather than overwriting with an RSS title.
                         _lu = _get_symbol_lookup()
                         csv_name = _lu.get_company_name(symbol) if _lu else None
+                        face_value = _lu.get_face_value(symbol) if _lu else None
                         company_model.add_or_update(
                             symbol=symbol,
                             company_name=csv_name,  # None if not in CSV — COALESCE keeps existing
                             company_name_fallback=record.get("title", "Unknown"),  # only for new inserts
                             exchange=record.get("_exchange"),
+                            face_value=face_value,
+                            sector=_lu.get_sector(symbol) if _lu else None,
+                            industry=_lu.get_industry(symbol) if _lu else None,
                         )
 
                         # Download filing content for deeper analysis

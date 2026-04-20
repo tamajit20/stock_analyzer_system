@@ -44,6 +44,7 @@ CREATE TABLE IF NOT EXISTS company_master (
     nse_code INTEGER,
     bse_code INTEGER,
     exchange TEXT,
+    face_value DECIMAL,
     data_available_from DATETIME,
     is_active BOOLEAN DEFAULT 1,
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP,

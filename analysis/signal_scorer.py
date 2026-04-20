@@ -13,6 +13,7 @@ def _now_ist(): return datetime.now(_IST).replace(tzinfo=None)
 
 from database.models import (
     DatabaseConnection,
+    CompanyModel,
     SnapshotModel,
     ArchiveModel,
 )
@@ -40,6 +41,7 @@ class SignalScorer:
         self.db = db
         self.snapshot_model = SnapshotModel(db)
         self.archive_model = ArchiveModel(db)
+        self.company_model = CompanyModel(db)
 
     def calculate_total_score(self, symbol: str) -> Tuple[float, Dict]:
         """
@@ -55,12 +57,13 @@ class SignalScorer:
                 logger.warning(f"No recent data for {symbol}")
                 return 0, {}
 
-            # Get historical data from archives (60-day lookback)
+            # Get historical data — use the full retention window so no
+            # stored data is wasted (90 days daily, 26 weeks weekly).
             daily_history = self._safe_fetch_archive(
-                self.archive_model.get_daily_history, symbol, days=60
+                self.archive_model.get_daily_history, symbol, days=90
             )
             weekly_history = self._safe_fetch_archive(
-                self.archive_model.get_weekly_history, symbol, weeks=12
+                self.archive_model.get_weekly_history, symbol, weeks=26
             )
 
             # Calculate component scores (real-time) — each wrapped so one
@@ -69,7 +72,7 @@ class SignalScorer:
                 "insider": self._calculate_insider_score,
                 "financial": self._calculate_financial_score,
                 "fii": self._calculate_fii_score,
-                "governance": self._calculate_governance_score,
+                "governance": lambda snaps: self._calculate_governance_score(snaps, symbol),
                 "filing": self._calculate_filing_score,
             }
             scores = {}
@@ -331,8 +334,8 @@ class SignalScorer:
 
         return max(0, min(100, score))
 
-    def _calculate_governance_score(self, snapshots: List[Dict]) -> float:
-        """Calculate governance & BRSR score (0-100) with tiered RPT and dividend amounts."""
+    def _calculate_governance_score(self, snapshots: List[Dict], symbol: str = None) -> float:
+        """Calculate governance & BRSR score (0-100) with tiered dividend % of face value."""
         if not snapshots:
             return 0
 
@@ -381,26 +384,47 @@ class SignalScorer:
         if violations and int(violations) > 0:
             score += GOVERNANCE_SCORING["regulatory_violations_penalty"]
 
-        # --- Dividend amount scoring ---
-        dividend = latest.get("dividend_announced") or 0
-        if dividend:
-            div_val = float(dividend)
-            if div_val >= 50:
-                score += GOVERNANCE_SCORING["dividend_above_50rs"]
-            elif div_val >= 20:
-                score += GOVERNANCE_SCORING["dividend_20_to_50rs"]
-            elif div_val >= 5:
-                score += GOVERNANCE_SCORING["dividend_5_to_20rs"]
-            elif div_val > 0:
-                score += GOVERNANCE_SCORING["dividend_below_5rs"]
-            else:
-                score += GOVERNANCE_SCORING["no_dividend"]
+        # --- Dividend scoring as % of face value (de-duped: take MAX across all snapshots) ---
+        # BSE and NSE both file the same dividend; take the highest parsed amount to avoid
+        # counting it twice. Flag=1 entries (from PIBM XBRL) are skipped — no amount.
+        all_div_values = [
+            float(s["dividend_announced"])
+            for s in snapshots
+            if s.get("dividend_announced") and float(s["dividend_announced"]) > 1
+        ]
+        best_dividend = max(all_div_values) if all_div_values else 0
 
-        # Corporate action bonus (order wins, fund raising, etc.)
+        if best_dividend > 0 and symbol:
+            # Fetch face value from company_master
+            face_value = None
+            try:
+                company = self.company_model.get_by_symbol(symbol)
+                if company:
+                    face_value = company.get("face_value")
+                    if face_value:
+                        face_value = float(face_value)
+            except Exception:
+                face_value = None
+
+            if face_value and face_value > 0:
+                div_pct = (best_dividend / face_value) * 100  # % of face value
+                if div_pct >= 500:
+                    score += GOVERNANCE_SCORING["dividend_pct_above_500"]
+                elif div_pct >= 200:
+                    score += GOVERNANCE_SCORING["dividend_pct_200_to_500"]
+                elif div_pct >= 50:
+                    score += GOVERNANCE_SCORING["dividend_pct_50_to_200"]
+                else:
+                    score += GOVERNANCE_SCORING["dividend_pct_below_50"]
+            else:
+                # face_value unknown — fall back to token score for any declared dividend
+                score += GOVERNANCE_SCORING["dividend_pct_below_50"]
+
+        # Corporate action bonus (order wins, fund raising, dividend, etc.)
         corp_action = latest.get("corporate_action") or ""
         if corp_action:
             action_lower = corp_action.lower()
-            if "order win" in action_lower or "fund raising" in action_lower:
+            if "order win" in action_lower or "fund raising" in action_lower or "dividend" in action_lower:
                 score += GOVERNANCE_SCORING.get("positive_corporate_action_bonus", 5)
 
         return max(0, min(100, score))
@@ -448,7 +472,8 @@ class SignalScorer:
                 last_30 = [d for d in daily_history
                            if d.get("date") and (_now_ist().date() -
                                (d["date"] if hasattr(d["date"], 'year') else datetime.strptime(str(d["date"]), "%Y-%m-%d").date())).days <= 30]
-                last_60 = daily_history  # already filtered to 60 days
+                # Use all available daily history (up to 90 days)
+                last_90 = daily_history
 
                 # 30-day insider momentum from archive
                 if last_30:
@@ -457,9 +482,9 @@ class SignalScorer:
                     if total_buys_30d > total_sells_30d + TIMELINE_THRESHOLDS["month_net_buy_margin"]:
                         weighted_score += TIMELINE_THRESHOLDS["month_boost"] * TIMELINE_WEIGHTS["30_day"]
 
-                # 60-day FII trend consistency from archive
-                if len(last_60) >= 10:
-                    fii_changes = [float(d.get("fii_change_daily") or 0) for d in last_60
+                # 90-day FII trend consistency from archive
+                if len(last_90) >= 10:
+                    fii_changes = [float(d.get("fii_change_daily") or 0) for d in last_90
                                    if d.get("fii_change_daily") is not None]
                     if fii_changes:
                         positive_days = sum(1 for c in fii_changes if c > 0)
@@ -478,7 +503,8 @@ class SignalScorer:
                                           daily_history: List[Dict],
                                           weekly_history: List[Dict]) -> Dict:
         """
-        Calculate a net score adjustment (-15 to +15) based on 60-day archive trends.
+        Calculate a net score adjustment (-15 to +15) based on full archive history
+        (up to 90 days daily, 26 weeks weekly).
         Returns dict with component adjustments and net_adjustment.
         """
         adj = {
@@ -690,18 +716,21 @@ class SignalScorer:
             return 0
         return ((current - previous) / abs(previous)) * 100
 
-    def generate_reasons(self, symbol: str, breakdown: Dict) -> Dict[str, str]:
+    def generate_reasons(self, symbol: str, breakdown: Dict) -> Dict:
         """
         Generate human-readable business reason strings for each scoring component.
         Fetches recent snapshots internally so callers only need symbol + breakdown.
-        Returns dict with keys: insider, financial, fii, governance, filing, historical
+        Returns dict with keys: insider, financial, fii, governance, filing, historical,
+        and insider_trades (list of individual trade dicts for display).
         """
-        reasons: Dict[str, str] = {}
+        reasons: Dict = {}
         try:
             snapshots = self.snapshot_model.get_recent(symbol, hours=48)
             if not snapshots:
-                return {k: "No recent data available" for k in
-                        ("insider", "financial", "fii", "governance", "filing", "historical")}
+                empty = {k: "No recent data available" for k in
+                         ("insider", "financial", "fii", "governance", "filing", "historical")}
+                empty["insider_trades"] = []
+                return empty
 
             latest = snapshots[0]
 
@@ -724,6 +753,39 @@ class SignalScorer:
             if not ins_parts:
                 ins_parts.append("No insider activity found in recent filings")
             reasons["insider"] = "; ".join(ins_parts)
+
+            # ── Insider trades — per-snapshot detail ─────────────────────────
+            # Each snapshot with a buy or sell value becomes one trade row.
+            # De-dupe by (title, direction) so BSE+NSE don't double-count.
+            seen_trades: set = set()
+            insider_trades = []
+            for s in snapshots:
+                bv = float(s.get("insider_buy_value") or 0)
+                sv = float(s.get("insider_sell_value") or 0)
+                bq = float(s.get("insider_buy_quantity") or 0)
+                sq = float(s.get("insider_sell_quantity") or 0)
+                title = (s.get("title") or "").strip()
+                desc  = (s.get("description") or "").strip()
+                date  = str(s.get("pub_date") or s.get("fetch_timestamp") or "")[:10]
+                link  = (s.get("link") or "").strip()
+                # Include snapshots that have non-zero buy or sell quantity/value
+                for direction, qty, val in [("BUY", bq, bv), ("SELL", sq, sv)]:
+                    if qty > 0 or val > 0:
+                        key = (direction, title[:60])
+                        if key in seen_trades:
+                            continue
+                        seen_trades.add(key)
+                        val_cr = val / 1_00_00_000
+                        insider_trades.append({
+                            "direction": direction,
+                            "qty": int(qty) if qty > 0 else None,
+                            "value_cr": round(val_cr, 2) if val_cr >= 0.01 else None,
+                            "title": title,
+                            "description": desc[:200] if desc else "",
+                            "date": date,
+                            "link": link,
+                        })
+            reasons["insider_trades"] = insider_trades
 
             # ── Financial ────────────────────────────────────────────────────
             profit_cr = float(latest.get("profit_crores") or 0)
@@ -769,7 +831,10 @@ class SignalScorer:
 
             # ── Governance ───────────────────────────────────────────────────
             brsr = float(latest.get("brsr_score") or 0)
-            div = float(latest.get("dividend_announced") or 0)
+            # De-dupe dividend: take MAX across all snapshots (BSE+NSE both file same dividend)
+            all_divs = [float(s["dividend_announced"]) for s in snapshots
+                        if s.get("dividend_announced") and float(s["dividend_announced"]) > 1]
+            div = max(all_divs) if all_divs else 0
             rpt_cr = float(latest.get("related_party_transactions") or 0) / 1_00_00_000
             violations = int(latest.get("regulatory_violations") or 0)
             corp_action = (latest.get("corporate_action") or "").strip()
@@ -778,7 +843,17 @@ class SignalScorer:
             if brsr > 0:
                 gov_parts.append(f"BRSR sustainability score {brsr:.0f}/100")
             if div > 0:
-                gov_parts.append(f"Dividend \u20b9{div:.0f}/share announced")
+                # Show as % of face value if available
+                try:
+                    company = self.company_model.get_by_symbol(symbol)
+                    fv = float(company.get("face_value") or 0) if company else 0
+                except Exception:
+                    fv = 0
+                if fv > 0:
+                    div_pct = (div / fv) * 100
+                    gov_parts.append(f"Dividend \u20b9{div:.0f}/share ({div_pct:.0f}% of ₹{fv:.0f} face value)")
+                else:
+                    gov_parts.append(f"Dividend \u20b9{div:.0f}/share announced")
             if rpt_cr >= 0.1:
                 gov_parts.append(f"Related-party transactions \u20b9{rpt_cr:.0f} Cr")
             if violations > 0:
@@ -843,6 +918,7 @@ class SignalScorer:
             logger.warning(f"generate_reasons failed for {symbol}: {e}")
             for k in ("insider", "financial", "fii", "governance", "filing", "historical"):
                 reasons.setdefault(k, "Error generating explanation")
+            reasons.setdefault("insider_trades", [])
 
         return reasons
 

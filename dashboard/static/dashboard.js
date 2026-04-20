@@ -1,6 +1,18 @@
 // Stock Analyzer Dashboard JavaScript
 
-const UPDATE_INTERVAL = 10000;
+// Map from HTML data-tab value → JS table key used in updateTableData()
+const TAB_TO_TABLE = {
+    'entries':      'entries',
+    'companies':    'companies',
+    'top-stocks':   'topStocks',
+    'signal-scores':'signalScores',
+    'actions':      'actions',
+    'files':        'files',
+    'file-issues':  'fileIssues',
+    'alerts':       null,   // handled separately by updateAlerts()
+};
+
+let activeTab = 'entries';  // matches the default active tab-btn in HTML
 
 const API = {
     stats: '/api/stats',
@@ -12,7 +24,10 @@ const API = {
     files: '/api/files',
     alerts: '/api/notifications',
     health: '/api/health',
-    fileIssues: '/api/file-issues'
+    fileIssues: '/api/file-issues',
+    actionFeed: '/api/action-feed',
+    dividendCalendar: '/api/dividend-calendar',
+    sectorSummary: '/api/sector-summary'
 };
 
 // Pagination state for each table
@@ -22,7 +37,8 @@ const paginationState = {
     topStocks: { page: 1, per_page: 50, total: 0, total_pages: 0 },
     signalScores: { page: 1, per_page: 50, total: 0, total_pages: 0 },
     files: { page: 1, per_page: 50, total: 0, total_pages: 0 },
-    fileIssues: { page: 1, per_page: 50, total: 0, total_pages: 0 }
+    fileIssues: { page: 1, per_page: 50, total: 0, total_pages: 0 },
+    actions: { page: 1, per_page: 50, total: 0, total_pages: 0 }
 };
 
 // Search state for each table
@@ -32,8 +48,12 @@ const searchState = {
     topStocks: '',
     signalScores: '',
     files: '',
-    fileIssues: ''
+    fileIssues: '',
+    actions: ''
 };
+
+// Action feed state
+const actionFeedState = { days: 7, category: '' };
 
 // Pagination helpers
 function updatePaginationState(table, state) {
@@ -81,13 +101,18 @@ function renderPaginationControls(table) {
 
 // Tab navigation
 document.addEventListener('DOMContentLoaded', () => {
-    // Tab switching
+    // Tab switching — track active tab and load its data on switch
     document.querySelectorAll('.tab-btn').forEach(btn => {
         btn.addEventListener('click', () => {
             document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
             document.querySelectorAll('.tab-pane').forEach(p => p.classList.remove('active'));
             btn.classList.add('active');
             document.getElementById('tab-' + btn.dataset.tab).classList.add('active');
+            activeTab = btn.dataset.tab;
+            // Immediately load data for newly selected tab
+            const tableKey = TAB_TO_TABLE[activeTab];
+            if (tableKey) updateTableData(tableKey);
+            else if (activeTab === 'alerts') updateAlerts();
         });
     });
 
@@ -98,7 +123,20 @@ document.addEventListener('DOMContentLoaded', () => {
     setupSearchListeners();
 
     updateAll();
-    setInterval(updateAll, UPDATE_INTERVAL);
+
+    // Per-tab refresh buttons
+    document.querySelectorAll('.tab-refresh-btn').forEach(btn => {
+        btn.addEventListener('click', () => {
+            const tableKey = TAB_TO_TABLE[activeTab];
+            if (tableKey) {
+                updateTableData(tableKey);
+            } else if (activeTab === 'alerts') {
+                updateAlerts();
+            }
+            updateHealth();
+            updateStats();
+        });
+    });
 });
 
 function setupPaginationListeners() {
@@ -160,8 +198,32 @@ function setupPaginationListeners() {
 // Search input debounce timer
 let searchDebounceTimers = {};
 
+// Debounce delay by table — expensive endpoints (signal scores, top stocks,
+// actions) get a longer delay so rapid typing doesn't fire many API calls.
+const SEARCH_DEBOUNCE_MS = {
+    topStocks:    800,
+    signalScores: 800,
+    actions:      700,
+    entries:      450,
+    companies:    450,
+    files:        450,
+    fileIssues:   450,
+};
+
+// Minimum characters before triggering a search API call.
+// (Clear/empty always fires immediately.)
+const SEARCH_MIN_CHARS = {
+    topStocks:    2,
+    signalScores: 2,
+    actions:      2,
+    entries:      1,
+    companies:    1,
+    files:        1,
+    fileIssues:   1,
+};
+
 function setupSearchListeners() {
-    const tables = ['entries', 'companies', 'topStocks', 'signalScores', 'files', 'fileIssues'];
+    const tables = ['entries', 'companies', 'topStocks', 'signalScores', 'files', 'fileIssues', 'actions'];
     tables.forEach(tableKey => {
         const input = document.getElementById(`${tableKey}Search`);
         const clearBtn = document.getElementById(`${tableKey}SearchClear`);
@@ -173,12 +235,15 @@ function setupSearchListeners() {
             input.classList.toggle('has-value', val.length > 0);
             if (clearBtn) clearBtn.classList.toggle('visible', val.length > 0);
 
-            // Debounce: wait 350ms after user stops typing
             clearTimeout(searchDebounceTimers[tableKey]);
+            const minChars = SEARCH_MIN_CHARS[tableKey] || 1;
+            // Only fire if empty (cleared) OR meets minimum char threshold
+            if (val.length > 0 && val.length < minChars) return;
+            const delay = SEARCH_DEBOUNCE_MS[tableKey] || 450;
             searchDebounceTimers[tableKey] = setTimeout(() => {
-                paginationState[tableKey].page = 1; // reset to page 1 on new search
+                paginationState[tableKey].page = 1;
                 updateTableData(tableKey);
-            }, 350);
+            }, delay);
         });
 
         if (clearBtn) {
@@ -187,6 +252,7 @@ function setupSearchListeners() {
                 searchState[tableKey] = '';
                 input.classList.remove('has-value');
                 clearBtn.classList.remove('visible');
+                clearTimeout(searchDebounceTimers[tableKey]);
                 paginationState[tableKey].page = 1;
                 updateTableData(tableKey);
                 input.focus();
@@ -200,13 +266,19 @@ async function updateTableData(table) {
         const state = paginationState[table];
         const search = searchState[table] || '';
         const searchParam = search ? `&search=${encodeURIComponent(search)}` : '';
+
+        // Actions table uses its own URL builder
+        if (table === 'actions') {
+            await updateActionsTable();
+            return;
+        }
+
         const url = `${API[table]}?page=${state.page}&per_page=${state.per_page}${searchParam}`;
         const response = await fetch(url);
-        const data = await response.json();
+        let data = await response.json();
         
-        // Handle both old array format and new paginated format
+        // Handle both array format and paginated format
         if (Array.isArray(data)) {
-            // Old format, convert to new format
             data = { data: data, total: data.length, page: 1, per_page: data.length, total_pages: 1 };
         }
         
@@ -238,17 +310,20 @@ async function updateTableData(table) {
 
 async function updateAll() {
     try {
-        await Promise.all([
+        // Always refresh lightweight global data
+        const always = [
             updateHealth(),
             updateStats(),
-            updateTableData('entries'),
-            updateTableData('companies'),
-            updateTableData('topStocks'),
-            updateTableData('signalScores'),
-            updateTableData('files'),
-            updateTableData('fileIssues'),
-            updateAlerts()
-        ]);
+            loadDividendCalendar()
+        ];
+
+        // Only refresh the active tab's table (skip if user has a search active)
+        const activeTableKey = TAB_TO_TABLE[activeTab];
+        const tabRefresh = (activeTableKey && !searchState[activeTableKey])
+            ? [updateTableData(activeTableKey)]
+            : (activeTab === 'alerts' ? [updateAlerts()] : []);
+
+        await Promise.all([...always, ...tabRefresh]);
         updateLastUpdate();
     } catch (error) {
         console.error('Update error:', error);
@@ -282,6 +357,7 @@ async function updateStats() {
         document.getElementById('totalCompanies').textContent = stats.total_companies.toLocaleString();
         document.getElementById('totalFiles').textContent = stats.total_files.toLocaleString();
         document.getElementById('entriesWithSymbols').textContent = stats.entries_with_symbols.toLocaleString();
+
     } catch (error) {
         console.error('Stats error:', error);
     }
@@ -527,11 +603,12 @@ function updateSignalScoresTable(stocks) {
         const adjHtml = adj === 0 ? '<span style="color:#9ca3af">0</span>'
             : adj > 0 ? `<span style="color:#10b981;font-weight:600">+${adj.toFixed(1)}</span>`
             : `<span style="color:#ef4444;font-weight:600">${adj.toFixed(1)}</span>`;
+
         const rowId = `sr_${i}`;
         rows += `<tr class="signal-row" data-row="${rowId}" title="Click to expand business reasons">
             <td class="count-cell">${i + 1} <span class="expand-arrow">▶</span></td>
             <td class="symbol-cell">${escapeHtml(s.symbol)}</td>
-            <td>${escapeHtml(s.name)}</td>
+            <td><div class="stock-name-cell">${escapeHtml(s.name)}</div>${signalHighlights(s)}</td>
             <td class="rating-cell">${signalScoreBadge(s.total_score)}</td>
             <td class="rating-cell">${signalTypeBadge(s.signal_type)}</td>
             <td>${componentBars(s)}</td>
@@ -559,9 +636,9 @@ function updateSignalScoresTable(stocks) {
         });
     }
 
-    // Attach click handlers
+    // Attach click handlers for expand
     tbody.querySelectorAll('.signal-row').forEach(row => {
-        row.addEventListener('click', () => {
+        row.addEventListener('click', (e) => {
             const detailRow = document.getElementById('detail_' + row.dataset.row);
             if (!detailRow) return;
             const expanded = detailRow.classList.toggle('signal-detail-open');
@@ -570,6 +647,119 @@ function updateSignalScoresTable(stocks) {
             if (arrow) arrow.textContent = expanded ? '▼' : '▶';
         });
     });
+
+}
+
+// Highlight ₹ amounts, percentages, trend arrows, and X/100 scores with styled spans.
+// Safe to call on already HTML-escaped text.
+function highlightNumbers(text) {
+    return text
+        .replace(/(₹[\d,]+(?:\.\d+)?(?:\s*Cr)?)/g, '<strong class="hn-currency">$1</strong>')
+        .replace(/(\d+\.?\d*%)/g, '<strong class="hn-pct">$1</strong>')
+        .replace(/([▲▼][^\s<,;]*(?:\s*pts)?)/g, '<strong class="hn-trend">$1</strong>')
+        .replace(/(\d+\/100)/g, '<strong class="hn-score">$1</strong>');
+}
+
+// Extract key metrics from reasons text as coloured inline chips shown in the main row.
+function signalHighlights(s) {
+    const r = s.reasons || {};
+    const chips = [];
+
+    // ── Insider ───────────────────────────────────────────────────────────────
+    const ins = r.insider || '';
+    if (!ins.match(/no insider activity/i)) {
+        const buyM     = ins.match(/(\d+) insider buy/i);
+        const sellM    = ins.match(/(\d+) insider sell/i);
+        const buyValM  = ins.match(/buy[^;]*₹([\d.]+)\s*Cr/i);
+        const sellValM = ins.match(/sell[^;]*₹([\d.]+)\s*Cr/i);
+        const ceo = /CEO|Chairman/i.test(ins);
+        if (buyM) {
+            const val = buyValM ? ` ₹${buyValM[1]}Cr` : '';
+            chips.push(`<span class="sh-chip sh-insider-buy">▲ ${buyM[1]} buy${+buyM[1]!==1?'s':''}${val}${ceo?' · CEO':''}</span>`);
+        }
+        if (sellM) {
+            const val = sellValM ? ` ₹${sellValM[1]}Cr` : '';
+            chips.push(`<span class="sh-chip sh-insider-sell">▼ ${sellM[1]} sell${+sellM[1]!==1?'s':''}${val}</span>`);
+        }
+    }
+
+    // ── Financial — profit + revenue ─────────────────────────────────────────
+    const fin      = r.financial || '';
+    const profM    = fin.match(/Net profit ₹([\d,]+(?:\.\d+)?)\s*Cr/);
+    const growthM  = fin.match(/Profit ([▲▼])(\d+)%/);
+    const revenueM = fin.match(/Revenue ₹([\d,]+(?:\.\d+)?)\s*Cr/);
+    if (profM) {
+        const trend = growthM ? ` ${growthM[1]}${growthM[2]}%` : '';
+        chips.push(`<span class="sh-chip sh-fin">P ₹${profM[1]}Cr${trend}</span>`);
+    }
+    if (revenueM) {
+        chips.push(`<span class="sh-chip sh-fin-rev">R ₹${revenueM[1]}Cr</span>`);
+    }
+
+    // ── FII ───────────────────────────────────────────────────────────────────
+    const fii  = r.fii || '';
+    const fiiM = fii.match(/holds ([\d.]+)%/);
+    if (fiiM) {
+        const chgM = fii.match(/(increased|decreased) by ([\d.]+)%/);
+        const dir  = chgM ? (chgM[1]==='increased' ? ' ▲' : ' ▼') + chgM[2] + '%' : '';
+        chips.push(`<span class="sh-chip sh-fii">FII ${fiiM[1]}%${dir}</span>`);
+    }
+
+    // ── Governance — dividend, BRSR, or corporate action ─────────────────────
+    const gov  = r.governance || '';
+    const divM = gov.match(/Dividend ₹([\d.]+)\/share(?:\s*\((\d+%[^)]+)\))?/);
+    if (divM) {
+        const pct = divM[2] ? ` (${divM[2]})` : '';
+        chips.push(`<span class="sh-chip sh-gov">Div ₹${divM[1]}${pct}</span>`);
+    } else {
+        const brsrM = gov.match(/BRSR[^;]*?(\d+)\/100/);
+        if (brsrM) chips.push(`<span class="sh-chip sh-gov">BRSR ${brsrM[1]}/100</span>`);
+        const caM = gov.match(/Corporate action:\s*([^;]+)/);
+        if (caM) chips.push(`<span class="sh-chip sh-gov">${escapeHtml(caM[1].trim().substring(0,30))}</span>`);
+    }
+
+    // ── Filing — count + best score ───────────────────────────────────────────
+    const fil      = r.filing || '';
+    const filBestM = fil.match(/Best score (\d+)/);
+    const filCntM  = fil.match(/(\d+) scored/);
+    const filAvgM  = fil.match(/Average (\d+)/);
+    if (filBestM) {
+        const cnt = filCntM ? `${filCntM[1]} ` : '';
+        const avg = filAvgM ? `, avg ${filAvgM[1]}` : '';
+        chips.push(`<span class="sh-chip sh-filing">${cnt}filings · best ${filBestM[1]}${avg}</span>`);
+    }
+
+    if (!chips.length) return '';
+    return `<div class="signal-highlights">${chips.join('')}</div>`;
+}
+
+function renderInsiderTradesTable(trades) {
+    if (!trades || trades.length === 0) return '';
+    const rows = trades.map(t => {
+        const dirCls  = t.direction === 'BUY' ? 'it-buy' : 'it-sell';
+        const dirLbl  = t.direction === 'BUY' ? '▲ BUY' : '▼ SELL';
+        const qty     = t.qty  != null ? Number(t.qty).toLocaleString() : '—';
+        const valCell = t.value_cr != null
+            ? `<span class="hn-currency">₹${t.value_cr.toFixed(2)} Cr</span>`
+            : '—';
+        const title   = t.title ? escapeHtml(t.title).substring(0, 80) + (t.title.length > 80 ? '…' : '') : '—';
+        const titleCell = t.link
+            ? `<a href="${escapeHtml(t.link)}" target="_blank" class="it-link">${title}</a>`
+            : title;
+        return `<tr>
+            <td class="it-date">${escapeHtml(t.date || '')}</td>
+            <td><span class="it-dir ${dirCls}">${dirLbl}</span></td>
+            <td class="it-num">${qty}</td>
+            <td class="it-num">${valCell}</td>
+            <td class="it-title">${titleCell}</td>
+        </tr>`;
+    }).join('');
+    return `<div class="it-wrap">
+        <table class="it-table">
+            <thead><tr><th>Date</th><th>Dir</th><th>Qty</th><th>Value</th><th>Filing</th></tr></thead>
+            <tbody>${rows}</tbody>
+        </table>
+    </div>`;
 }
 
 function renderSignalReasons(s) {
@@ -584,17 +774,30 @@ function renderSignalReasons(s) {
     ];
     const cards = comps.map(c => {
         const text = r[c.key] || 'No data available';
+        const pct  = c.score !== null ? Math.min(100, Math.max(0, c.score)) : 0;
         const scoreHtml = c.score !== null
             ? `<span class="reason-score" style="background:${c.color}22;color:${c.color}">${Math.round(c.score)}/100</span>`
             : '';
-        // Split on "; " so each sentence is a bullet
-        const bullets = text.split('; ').map(t => `<li>${escapeHtml(t)}</li>`).join('');
+        // Thin filled bar showing component score
+        const barHtml = c.score !== null
+            ? `<div class="reason-score-bar"><div style="width:${pct}%;background:${c.color}"></div></div>`
+            : '';
+        // Split on "; " — each part becomes a bullet with numbers highlighted
+        const bullets = text.split('; ').map(t =>
+            `<li>${highlightNumbers(escapeHtml(t))}</li>`
+        ).join('');
+        // Extra content per card type
+        const extraHtml = (c.key === 'insider')
+            ? renderInsiderTradesTable(r.insider_trades)
+            : '';
         return `<div class="signal-reason-card">
             <div class="reason-header">
                 <span class="reason-label" style="color:${c.color}">${c.label}</span>
                 ${scoreHtml}
             </div>
+            ${barHtml}
             <ul class="reason-list">${bullets}</ul>
+            ${extraHtml}
         </div>`;
     }).join('');
     return `<div class="signal-reasons-panel"><div class="signal-reasons-grid">${cards}</div></div>`;
@@ -707,6 +910,35 @@ document.addEventListener('DOMContentLoaded', () => {
             } catch (e) { console.error('Clear error:', e); }
         });
     }
+
+    // ── Action Feed: duration selector ───────────────────────────────────────
+    document.querySelectorAll('.dur-btn').forEach(btn => {
+        btn.addEventListener('click', () => {
+            document.querySelectorAll('.dur-btn').forEach(b => b.classList.remove('active'));
+            btn.classList.add('active');
+            actionFeedState.days = parseInt(btn.dataset.days);
+            paginationState.actions.page = 1;
+            updateActionsTable();
+        });
+    });
+
+    // ── Action Feed: category chips ───────────────────────────────────────────
+    document.querySelectorAll('.act-cat-chip').forEach(chip => {
+        chip.addEventListener('click', () => {
+            document.querySelectorAll('.act-cat-chip').forEach(c => c.classList.remove('active'));
+            chip.classList.add('active');
+            actionFeedState.category = chip.dataset.cat;
+            paginationState.actions.page = 1;
+            updateActionsTable();
+        });
+    });
+
+    // Load action feed when Actions tab is clicked
+    document.querySelectorAll('.tab-btn').forEach(btn => {
+        if (btn.dataset.tab === 'actions') {
+            btn.addEventListener('click', () => updateActionsTable());
+        }
+    });
 });
 
 function escapeHtml(text) {
@@ -759,3 +991,198 @@ function sourceBadge(source) {
     if (s === 'NSE,BSE' || s === 'BSE,NSE') return nseBadge + ' ' + bseBadge;
     return `<span class="filing-badge" style="font-size:0.78rem">${escapeHtml(s)}</span>`;
 }
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Phase 2e — CSV Export for Signal Scores
+// ─────────────────────────────────────────────────────────────────────────────
+async function exportSignalsCsv() {
+    try {
+        // Fetch all pages (up to 500 rows)
+        let extraParams = '';
+        if (signalActiveFilters.size > 0) extraParams += `&filter=${encodeURIComponent([...signalActiveFilters].join(','))}`;
+        if (watchlist.size > 0) extraParams += `&watchlist=${encodeURIComponent([...watchlist].join(','))}`;
+        const search = searchState.signalScores || '';
+        const searchParam = search ? `&search=${encodeURIComponent(search)}` : '';
+        const url = `${API.signalScores}?page=1&per_page=500${searchParam}${extraParams}`;
+        const resp = await fetch(url);
+        const data = await resp.json();
+        const rows = data.data || [];
+        if (!rows.length) return;
+        const headers = ['Symbol', 'Company', 'Score', 'Delta7d', 'Signal', 'Insider', 'Financial', 'FII', 'Governance', 'Filing', 'HistAdj', 'Convergence', 'UnusualActivity'];
+        const lines = [headers.join(',')];
+        rows.forEach(r => {
+            lines.push([
+                r.symbol, `"${(r.name||'').replace(/"/g,'""')}"`,
+                r.total_score, r.score_delta ?? '',
+                r.signal_type,
+                r.insider, r.financial, r.fii, r.governance, r.filing,
+                r.historical_adj, r.convergence_count, r.unusual_activity ? '1' : '0'
+            ].join(','));
+        });
+        const blob = new Blob([lines.join('\n')], { type: 'text/csv' });
+        const a = document.createElement('a');
+        a.href = URL.createObjectURL(blob);
+        a.download = `signal_scores_${new Date().toISOString().slice(0,10)}.csv`;
+        a.click();
+        URL.revokeObjectURL(a.href);
+    } catch (e) {
+        console.error('CSV export error:', e);
+    }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Phase 3 — Action Feed
+// ─────────────────────────────────────────────────────────────────────────────
+const ACTION_CATEGORY_COLORS = {
+    'Insider Trading - Buy':   { bg: 'rgba(16,185,129,0.12)', color: '#10b981' },
+    'Insider Activity (Weekly)': { bg: 'rgba(16,185,129,0.08)', color: '#34d399' },
+    'Insider Trading - Sell':  { bg: 'rgba(239,68,68,0.12)',  color: '#ef4444' },
+    'Dividend':                { bg: 'rgba(139,92,246,0.12)', color: '#8b5cf6' },
+    'Buyback':                 { bg: 'rgba(245,158,11,0.12)', color: '#f59e0b' },
+    'Order Win':               { bg: 'rgba(59,130,246,0.12)', color: '#3b82f6' },
+    'Stock Split/Bonus':       { bg: 'rgba(245,158,11,0.12)', color: '#fbbf24' },
+    'Financial Results':       { bg: 'rgba(99,102,241,0.10)', color: '#818cf8' },
+    'Financial Results (Quarterly)': { bg: 'rgba(99,102,241,0.10)', color: '#818cf8' },
+    'Promoter Pledge':         { bg: 'rgba(239,68,68,0.10)', color: '#f87171' },
+    'FII Change (Weekly)':     { bg: 'rgba(245,158,11,0.08)', color: '#d97706' },
+    'FII Change (Daily)':      { bg: 'rgba(245,158,11,0.10)', color: '#d97706' },
+    'FII Holdings':            { bg: 'rgba(245,158,11,0.10)', color: '#f59e0b' },
+};
+
+function actionTypeBadge(cat) {
+    const c = ACTION_CATEGORY_COLORS[cat] || { bg: 'rgba(107,114,128,0.12)', color: '#9ca3af' };
+    return `<span class="action-type-badge" style="background:${c.bg};color:${c.color}">${escapeHtml(cat)}</span>`;
+}
+
+function sourceTierBadge(tier) {
+    const map = { raw: ['#38bdf8','Live'], daily: ['#94a3b8','Daily'], weekly: ['#64748b','Weekly'], quarterly: ['#475569','Qtrly'] };
+    const [color, label] = map[tier] || ['#6b7280', tier];
+    return `<span style="font-size:0.7rem;color:${color};padding:1px 5px;border:1px solid ${color};border-radius:3px">${label}</span>`;
+}
+
+async function updateActionsTable() {
+    const tbody = document.getElementById('actionsTableBody');
+    if (!tbody) return;
+    tbody.innerHTML = '<tr><td colspan="7" class="loading">Loading...</td></tr>';
+    try {
+        const state = paginationState.actions;
+        const search = searchState.actions || '';
+        const searchParam = search ? `&search=${encodeURIComponent(search)}` : '';
+        const catParam = actionFeedState.category ? `&categories=${encodeURIComponent(actionFeedState.category)}` : '';
+        const url = `${API.actionFeed}?page=${state.page}&per_page=${state.per_page}&days=${actionFeedState.days}${catParam}${searchParam}`;
+        const resp = await fetch(url);
+        const data = await resp.json();
+        updatePaginationState('actions', {
+            page: data.page || 1, per_page: data.per_page || 50,
+            total: data.total || 0, total_pages: data.total_pages || 1
+        });
+        const rows = data.data || [];
+        if (!rows.length) {
+            tbody.innerHTML = '<tr><td colspan="7" class="loading">No actions found for this period</td></tr>';
+            return;
+        }
+        tbody.innerHTML = rows.map(r => `<tr>
+            <td class="date-cell">${escapeHtml(r.date || '')}</td>
+            <td><span class="symbol-cell">${escapeHtml(r.symbol)}</span></td>
+            <td>${escapeHtml(r.company_name || '')}</td>
+            <td>${actionTypeBadge(r.action_type || '')}</td>
+            <td class="desc-cell">${highlightNumbers(escapeHtml(r.detail || ''))}</td>
+            <td class="count-cell">${highlightNumbers(escapeHtml(r.value_label || ''))}</td>
+            <td>${sourceTierBadge(r.source_tier || 'raw')}</td>
+        </tr>`).join('');
+    } catch (e) {
+        if (tbody) tbody.innerHTML = '<tr><td colspan="7" class="loading">Error loading actions</td></tr>';
+        console.error('Action feed error:', e);
+    }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Phase 4 — Dividend Calendar
+// ─────────────────────────────────────────────────────────────────────────────
+async function loadDividendCalendar() {
+    const itemsEl = document.getElementById('dividendCalendarItems');
+    if (!itemsEl) return;
+    try {
+        const resp = await fetch(API.dividendCalendar);
+        const data = await resp.json();
+        const events = (data.events || []).filter(e => (e.days_to ?? 999) >= -7).slice(0, 15);
+        if (!events.length) {
+            itemsEl.textContent = 'No upcoming ex-dates';
+            return;
+        }
+        itemsEl.innerHTML = events.map(e => {
+            const daysLabel = e.days_to === 0 ? 'Today'
+                : e.days_to < 0 ? `${Math.abs(e.days_to)}d ago`
+                : `${e.days_to}d`;
+            const urgent = (e.days_to ?? 99) <= 3 && (e.days_to ?? 99) >= 0;
+            const amtLabel = e.amount ? ` — ${escapeHtml(e.amount)}` : '';
+            return `<span class="divCal-item${urgent ? ' divCal-urgent' : ''}" title="${escapeHtml(e.company_name)}">
+                <b>${escapeHtml(e.symbol)}</b>${amtLabel}
+                <span class="divCal-date">${escapeHtml(daysLabel)}</span>
+            </span>`;
+        }).join('');
+    } catch (e) {
+        if (itemsEl) itemsEl.textContent = 'Unavailable';
+    }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Phase 5 — Sector Summary Panel
+// ─────────────────────────────────────────────────────────────────────────────
+async function loadSectorSummary() {
+    const content = document.getElementById('sectorSummaryContent');
+    const countBadge = document.getElementById('sectorSummaryCount');
+    if (!content) return;
+    try {
+        const resp = await fetch(API.sectorSummary);
+        const data = await resp.json();
+        const sectors = data.sectors || [];
+        if (countBadge) countBadge.textContent = sectors.length ? `${sectors.length} sectors` : '';
+        if (!sectors.length) {
+            content.innerHTML = '<span style="color:#9ca3af;font-size:0.82rem">No sector data yet — will populate after sector list download</span>';
+            return;
+        }
+        content.innerHTML = sectors.map(s => {
+            const score = s.avg_filing_score || 0;
+            const scoreColor = score >= 60 ? '#10b981' : score >= 40 ? '#f59e0b' : '#9ca3af';
+            return `<div class="sector-card">
+                <div class="sector-name">${escapeHtml(s.sector)}</div>
+                <div class="sector-meta">
+                    <span title="Companies with recent filings">${s.active_count}/${s.company_count} active</span>
+                    <span style="color:${scoreColor}" title="Avg filing score">&#9679; ${score.toFixed(0)}</span>
+                    ${s.insider_buys > 0 ? `<span class="sector-stat-buy" title="Insider buys">▲${s.insider_buys}</span>` : ''}
+                    ${s.dividends > 0 ? `<span class="sector-stat-div" title="Dividends">Div ${s.dividends}</span>` : ''}
+                    ${s.buybacks > 0 ? `<span class="sector-stat-bb" title="Buybacks">BB ${s.buybacks}</span>` : ''}
+                </div>
+            </div>`;
+        }).join('');
+    } catch (e) {
+        if (content) content.innerHTML = '<span style="color:#9ca3af">Error loading sectors</span>';
+    }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Phase 6 — Signal History Stats Strip
+// ─────────────────────────────────────────────────────────────────────────────
+function renderSignalStatsStrip(stats) {
+    const strip = document.getElementById('signalStatsStrip');
+    if (!strip) return;
+    const breakdown = stats.signal_type_breakdown || {};
+    const avgScore = stats.signal_avg_score || {};
+    const totalSignals = stats.total_signals || 0;
+    if (!Object.keys(breakdown).length && !totalSignals) {
+        strip.innerHTML = '';
+        return;
+    }
+    const colorMap = {
+        'STRONG_BUY': '#10b981', 'BUY': '#34d399', 'HOLD': '#f59e0b',
+        'WATCH': '#60a5fa', 'SELL': '#ef4444', 'ERROR': '#9ca3af'
+    };
+    const items = Object.entries(breakdown).map(([type, cnt]) => {
+        const color = colorMap[type] || '#9ca3af';
+        const avg = avgScore[type] ? ` (avg ${avgScore[type]})` : '';
+        return `<span class="sig-stat-item" style="border-color:${color};color:${color}">${escapeHtml(type)}: ${cnt}${avg}</span>`;
+    }).join('');
+    strip.innerHTML = `<span class="sig-stat-label">Last 30d signals (${totalSignals.toLocaleString()} total):</span> ${items}`;
+}
+

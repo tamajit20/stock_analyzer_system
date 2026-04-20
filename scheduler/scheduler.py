@@ -129,6 +129,14 @@ class BackgroundTaskScheduler:
             name="Hourly Health Check",
         )
 
+        # Sector data refresh - daily at 6 AM (downloads NIFTY 500 CSV for sector info)
+        self.scheduler.add_job(
+            self.refresh_sector_data,
+            trigger=CronTrigger(hour=6, minute=0),
+            id="sector_refresh",
+            name="Daily Sector Data Refresh",
+        )
+
         self.scheduler.start()
         logger.info("Background scheduler started")
 
@@ -208,6 +216,28 @@ class BackgroundTaskScheduler:
             logger.info("Cleanup task completed")
         except Exception as e:
             logger.error(f"Cleanup task failed: {e}")
+
+    def refresh_sector_data(self):
+        """Download latest NIFTY 500 sector list and reload SymbolLookup sector data."""
+        try:
+            logger.info("Refreshing sector data from NIFTY 500 CSV...")
+            from download_nse_list import download_nse_sector_list
+            success = download_nse_sector_list()
+            if success:
+                # Reload sector data in the global SymbolLookup instance (if available)
+                try:
+                    import main as _main_mod
+                    lu = _main_mod._get_symbol_lookup()
+                    if lu:
+                        lu.reload_sector_data()
+                        logger.info("SymbolLookup sector data reloaded")
+                except Exception as reload_err:
+                    logger.warning(f"SymbolLookup reload skipped: {reload_err}")
+                logger.info("Sector data refresh complete")
+            else:
+                logger.warning("Sector data download failed")
+        except Exception as e:
+            logger.error(f"Sector data refresh failed: {e}")
 
     def health_check(self):
         """Perform system health check"""

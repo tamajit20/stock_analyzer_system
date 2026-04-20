@@ -281,8 +281,8 @@ def _analyze_financial_results(content_lower: str, base_score: int) -> Tuple[str
     return "Financial Results", base_score
 
 
-def _analyze_dividend(content_lower: str, base_score: int) -> Tuple[str, int]:
-    """Detect dividend type and amount — higher dividends per share get better scores."""
+def _analyze_dividend(content_lower: str, base_score: int, face_value: float = None) -> Tuple[str, int]:
+    """Detect dividend type and amount — higher dividends relative to face value get better scores."""
     # Extract dividend per share amount
     div_per_share = 0
     div_patterns = [
@@ -312,8 +312,22 @@ def _analyze_dividend(content_lower: str, base_score: int) -> Tuple[str, int]:
         div_type = "Dividend - Final"
         base_score = DIVIDEND_SCORES["final_base"]
 
-    # Adjust score based on per-share amount
     cap = DIVIDEND_SCORES["cap"]
+
+    # Prefer % of face value tiers when face value is known — more comparable across stocks
+    if div_per_share > 0 and face_value and face_value > 0:
+        div_pct = (div_per_share / face_value) * 100
+        label = f"{div_type} (₹{div_per_share:.0f}/sh, {div_pct:.0f}% of ₹{face_value:.0f} FV)"
+        if div_pct >= 500:
+            return label, min(base_score + DIVIDEND_SCORES["pct_above_500"], cap)
+        elif div_pct >= 200:
+            return label, min(base_score + DIVIDEND_SCORES["pct_200_to_500"], cap)
+        elif div_pct >= 50:
+            return label, min(base_score + DIVIDEND_SCORES["pct_50_to_200"], cap)
+        else:
+            return label, min(base_score + DIVIDEND_SCORES["pct_below_50"], cap)
+
+    # Fall back to flat ₹/share tiers when face value is unavailable
     if div_per_share >= 50:
         return f"{div_type} (₹{div_per_share:.0f}/sh)", min(base_score + DIVIDEND_SCORES["per_share_above_50"], cap)
     elif div_per_share >= 20:
@@ -363,7 +377,7 @@ def _analyze_insider_trading(content_lower: str, base_score: int) -> Tuple[str, 
     return "Insider Trading", base_score
 
 
-def _adjust_by_content(category: str, score: int, content_lower: str) -> Tuple[str, int]:
+def _adjust_by_content(category: str, score: int, content_lower: str, face_value: float = None) -> Tuple[str, int]:
     """
     Adjust category and/or score based on actual filing content.
     Dispatches to category-specific analyzers for deep content analysis.
@@ -378,7 +392,7 @@ def _adjust_by_content(category: str, score: int, content_lower: str) -> Tuple[s
         "Order Win": _analyze_order_win,
         "Promoter Pledge": _analyze_promoter_pledge,
         "Financial Results": _analyze_financial_results,
-        "Dividend": _analyze_dividend,
+        "Dividend": lambda c, s: _analyze_dividend(c, s, face_value),
         "Director Change": _analyze_director_change,
         "Rumour Verification": _analyze_rumour,
         "Insider Trading": _analyze_insider_trading,
@@ -389,7 +403,7 @@ def _adjust_by_content(category: str, score: int, content_lower: str) -> Tuple[s
     return category, score
 
 
-def classify_filing(title: str, description: str, link: str, content: str = '') -> Tuple[str, int]:
+def classify_filing(title: str, description: str, link: str, content: str = '', face_value: float = None) -> Tuple[str, int]:
     """
     Classify a filing and return (category, score).
     
@@ -410,18 +424,21 @@ def classify_filing(title: str, description: str, link: str, content: str = '') 
     if "acquirer" in combined or "sast" in link_lower:
         return _classify_sast(combined, link_lower, content_lower)
     
-    # Use content to enhance matching for standard categories
-    search_text = combined + " " + content_lower if content_lower else combined
-    
+    # Initial category matching uses title+description+link ONLY.
+    # Content is intentionally excluded here to prevent incidental keyword
+    # hits inside downloaded PDFs/XMLs from overriding the correct category
+    # (e.g. an InsiderTrade XML containing "financial result" text should not
+    # be classified as Financial Results).  Content is used only inside the
+    # _adjust_by_content sub-analysers once the category is confirmed.
     for category, score, desc_keywords, link_keywords in FILING_RULES:
-        # Check description/content keywords
+        # Check description/title keywords
         for kw in desc_keywords:
-            if kw in search_text:
-                return _adjust_by_content(category, score, content_lower)
+            if kw in combined:
+                return _adjust_by_content(category, score, content_lower, face_value)
         # Check link keywords
         for kw in link_keywords:
             if kw in link_lower:
-                return _adjust_by_content(category, score, content_lower)
+                return _adjust_by_content(category, score, content_lower, face_value)
     
     # Unclassified — check if there's any meaningful content
     if desc_lower.strip() and len(desc_lower.strip()) > 10:
@@ -464,7 +481,7 @@ def _time_decay(filing_date_str, now: datetime = None) -> float:
         return TIME_DECAY_UNKNOWN
 
 
-def calculate_stock_rating(entries: list) -> dict:
+def calculate_stock_rating(entries: list, face_value: float = None) -> dict:
     """
     Calculate an overall stock rating based on all its filings.
     
@@ -499,7 +516,8 @@ def calculate_stock_rating(entries: list) -> dict:
             entry.get('title', ''),
             entry.get('description', ''),
             entry.get('link', ''),
-            entry.get('filing_content', '')
+            entry.get('filing_content', ''),
+            face_value,
         )
         decay = _time_decay(entry.get('fetch_timestamp', ''), now)
         effective_score = round(raw_score * decay, 1)
@@ -524,7 +542,8 @@ def calculate_stock_rating(entries: list) -> dict:
             entry.get('title', ''),
             entry.get('description', ''),
             entry.get('link', ''),
-            entry.get('filing_content', '')
+            entry.get('filing_content', ''),
+            face_value,
         )
         decay = _time_decay(entry.get('fetch_timestamp', ''), now)
         if raw_score * decay >= hv_threshold:

@@ -50,6 +50,7 @@ CREATE TABLE company_master (
     nse_code INT,
     bse_code INT,
     exchange NVARCHAR(10),
+    face_value DECIMAL(10,2),
     data_available_from DATETIME2,
     is_active BIT DEFAULT 1,
     created_at DATETIME2 DEFAULT SYSDATETIME(),

@@ -19,6 +19,16 @@ from typing import List, Dict
 # IST = UTC+5:30
 IST_TZ = timezone(timedelta(hours=5, minutes=30))
 
+def _fmt_money_val(val_rupees) -> str:
+    """Format a rupee amount: >=1 Cr as '₹X.XX Cr', smaller as '₹X,XXX'."""
+    v = float(val_rupees or 0)
+    if v <= 0:
+        return ''
+    if v >= 1e7:
+        return f"\u20b9{v/1e7:.2f} Cr"
+    return f"\u20b9{v:,.0f}"
+
+
 def _fmt_ist(dt) -> str:
     """Format a datetime (naive or aware) as a human-readable IST string."""
     if not dt:
@@ -50,9 +60,43 @@ from filing_scorer import classify_filing, calculate_stock_rating
 from analysis.signal_scorer import SignalScorer, SignalClassifier
 from database.models import DatabaseConnection
 from config import DATABASE_CONFIG, SCORING_WEIGHTS
+from symbol_lookup import SymbolLookup
+
+# Lazy-loaded SymbolLookup instance for face value lookups
+_symbol_lookup: SymbolLookup = None
+
+# ── Signal scores in-memory cache ────────────────────────────────────────────
+# Stores pre-computed scored results (before search/filter) for 5 minutes.
+# Avoids re-scoring 760+ symbols on every page load / 15s refresh.
+_signal_scores_cache: Dict = {'data': None, 'ts': 0.0}
+SIGNAL_SCORES_CACHE_TTL = 300  # seconds
+
+def _invalidate_signal_cache():
+    _signal_scores_cache['data'] = None
+    _signal_scores_cache['ts'] = 0.0
+
+def _get_symbol_lookup() -> SymbolLookup:
+    global _symbol_lookup
+    if _symbol_lookup is None:
+        try:
+            _symbol_lookup = SymbolLookup()
+        except Exception as e:
+            logger.warning(f"SymbolLookup init failed: {e}")
+    return _symbol_lookup
 app = Flask(__name__, static_folder=str(BASE_DIR / 'dashboard/static'), template_folder=str(BASE_DIR / 'dashboard/templates'))
 app.json_provider_class = ISTJSONProvider
 app.json = ISTJSONProvider(app)
+
+@app.route('/favicon.ico')
+def favicon():
+    # Tiny 1×1 transparent ICO served inline — suppresses browser 404
+    from flask import Response
+    import base64
+    _ico = base64.b64decode(
+        'AAABAAEAAQEAAAEAGAAoAAAAFgAAACgAAAABAAAAAgAAAAEAGAAAAAAA'
+        'BAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=='
+    )
+    return Response(_ico, mimetype='image/x-icon')
 
 # ============================================================================
 # FILE ISSUES API
@@ -217,6 +261,24 @@ def get_system_stats() -> Dict:
         unique_symbols = cursor.fetchone()[0]
         cursor.execute("SELECT COUNT(*) FROM signal_history")
         total_signals = cursor.fetchone()[0]
+
+        # Signal type breakdown for last 30 days (Phase 6)
+        signal_type_breakdown = {}
+        signal_avg_score = {}
+        try:
+            cursor.execute("""
+                SELECT signal_type, COUNT(*) AS cnt, AVG(CAST(signal_score AS FLOAT)) AS avg_sc
+                FROM signal_history
+                WHERE signal_time >= DATEADD(DAY, -30, GETDATE())
+                GROUP BY signal_type
+                ORDER BY cnt DESC
+            """)
+            for row in cursor.fetchall():
+                signal_type_breakdown[row[0]] = row[1]
+                signal_avg_score[row[0]] = round(row[2], 1) if row[2] else 0
+        except Exception:
+            pass
+
         conn.close()
         return {
             'total_entries': total_snapshots,
@@ -224,6 +286,8 @@ def get_system_stats() -> Dict:
             'total_files': total_files,
             'entries_with_symbols': unique_symbols,
             'total_signals': total_signals,
+            'signal_type_breakdown': signal_type_breakdown,
+            'signal_avg_score': signal_avg_score,
         }
     except Exception as e:
         logger.error(f"Error getting system stats: {e}")
@@ -233,6 +297,8 @@ def get_system_stats() -> Dict:
             'total_files': 0,
             'entries_with_symbols': 0,
             'total_signals': 0,
+            'signal_type_breakdown': {},
+            'signal_avg_score': {},
         }
 
 def get_top_stocks(page: int = 1, per_page: int = 50, search: str = '') -> Dict:
@@ -285,9 +351,11 @@ def get_top_stocks(page: int = 1, per_page: int = 50, search: str = '') -> Dict:
         """)
         
         stocks = []
+        lu = _get_symbol_lookup()
         for row in _rows_to_dicts(cursor):
             sym = row['symbol']
-            rating = calculate_stock_rating(stock_entries.get(sym, []))
+            fv = lu.get_face_value(sym) if lu else None
+            rating = calculate_stock_rating(stock_entries.get(sym, []), face_value=fv)
             stocks.append({
                 'symbol': sym,
                 'name': row['company_name'] or '',
@@ -799,93 +867,226 @@ def api_archive_stats():
 @app.route('/api/signal-scores')
 def api_signal_scores():
     """Compute composite signal scores for all tracked symbols with pagination.
-    Returns ranked list with per-component breakdown + error tracking."""
+    Results are cached for SIGNAL_SCORES_CACHE_TTL seconds to avoid re-scoring
+    760+ symbols on every refresh. Cache is bypassed when search is active."""
     try:
         page = int(request.args.get('page', 1))
         per_page = int(request.args.get('per_page', 50))
         page = max(1, page)
         per_page = min(max(1, per_page), 500)
         offset = (page - 1) * per_page
-        
-        conn = get_db_connection()
-        cursor = conn.cursor()
-        # Get all symbols that have recent data
-        cursor.execute("""
-            SELECT DISTINCT s.symbol, cm.company_name
-            FROM raw_5min_snapshots s
-            LEFT JOIN company_master cm ON s.symbol = cm.symbol
-            WHERE s.fetch_timestamp >= DATEADD(day, -7, GETDATE())
-        """)
-        symbols = [(row[0], row[1] or '') for row in cursor.fetchall()]
-        conn.close()
-
-        if not symbols:
-            return jsonify({'data': [], 'total': 0, 'page': page, 'per_page': per_page, 'total_pages': 0})
-
-        db = DatabaseConnection()
-        db.connect()
-        scorer = SignalScorer(db)
-        classifier = SignalClassifier()
-
-        results = []
-        for symbol, name in symbols:
-            try:
-                score, breakdown = scorer.calculate_total_score(symbol)
-                signal_type, signal_desc = classifier.classify_signal(
-                    score, {"strong_signal": 85, "buy_signal": 75, "hold_signal": 50, "watch_signal": 30},
-                    breakdown
-                )
-                historical = breakdown.get("historical", {})
-                reasons = scorer.generate_reasons(symbol, breakdown)
-                results.append({
-                    "symbol": symbol,
-                    "name": name,
-                    "total_score": breakdown.get("total", 0),
-                    "signal_type": signal_type,
-                    "signal_desc": signal_desc,
-                    "insider": breakdown.get("insider", 0),
-                    "financial": breakdown.get("financial", 0),
-                    "fii": breakdown.get("fii", 0),
-                    "governance": breakdown.get("governance", 0),
-                    "filing": breakdown.get("filing", 0),
-                    "historical_adj": historical.get("net_adjustment", 0),
-                    "archive_days": historical.get("archive_days_available", 0),
-                    "snapshot_count": breakdown.get("snapshot_count", 0),
-                    "errors": breakdown.get("errors", []),
-                    "weights": dict(SCORING_WEIGHTS),
-                    "reasons": reasons,
-                })
-            except Exception as e:
-                results.append({
-                    "symbol": symbol,
-                    "name": name,
-                    "total_score": 0,
-                    "signal_type": "ERROR",
-                    "signal_desc": "Scoring failed",
-                    "insider": 0, "financial": 0, "fii": 0,
-                    "governance": 0, "filing": 0,
-                    "historical_adj": 0, "archive_days": 0,
-                    "snapshot_count": 0,
-                    "errors": [{"component": "all", "severity": "error", "reason": str(e)}],
-                    "weights": dict(SCORING_WEIGHTS),
-                    "reasons": {},
-                })
-        db.close()
-
-        results.sort(key=lambda x: -x["total_score"])
-        
-        # Apply search filter
+        filter_param = (request.args.get('filter', '') or '').strip()
+        active_filters = [f.strip() for f in filter_param.split(',') if f.strip()] if filter_param else []
         search = (request.args.get('search', '') or '').strip().lower()
-        if search:
-            results = [r for r in results if search in r['symbol'].lower() or search in r['name'].lower()]
-        
-        # Get total count before pagination
+
+        # ── Cache check ───────────────────────────────────────────────────────
+        # Always cache the full scored results (pre-search/filter).
+        # Search and flag filters are applied in-memory on the cached list —
+        # this avoids re-running the 760-symbol scorer loop on every keystroke.
+        now_ts = time.time()
+        cached_results = _signal_scores_cache.get('data')
+        if cached_results is not None and (now_ts - _signal_scores_cache['ts']) < SIGNAL_SCORES_CACHE_TTL:
+            results = cached_results
+        else:
+            conn = get_db_connection()
+            cursor = conn.cursor()
+            # Get all symbols that have recent data
+            cursor.execute("""
+                SELECT DISTINCT s.symbol, cm.company_name
+                FROM raw_5min_snapshots s
+                LEFT JOIN company_master cm ON s.symbol = cm.symbol
+                WHERE s.fetch_timestamp >= DATEADD(day, -7, GETDATE())
+            """)
+            symbols = [(row[0], row[1] or '') for row in cursor.fetchall()]
+
+            if not symbols:
+                conn.close()
+                return jsonify({'data': [], 'total': 0, 'page': page, 'per_page': per_page, 'total_pages': 0})
+
+            # Batch-load 7-day historical average scores for delta calculation
+            sym_list = [s[0] for s in symbols]
+            hist_avg = {}
+            if sym_list:
+                placeholders = ','.join(['?'] * len(sym_list))
+                try:
+                    cursor.execute(f"""
+                        SELECT symbol, AVG(CAST(signal_score AS FLOAT))
+                        FROM signal_history
+                        WHERE signal_time >= DATEADD(DAY, -7, GETDATE())
+                          AND symbol IN ({placeholders})
+                        GROUP BY symbol
+                    """, sym_list)
+                    for row in cursor.fetchall():
+                        hist_avg[row[0]] = row[1]
+                except Exception:
+                    pass  # signal_history may be empty
+
+            # Batch convergence_count: single query for ALL symbols instead of per-symbol connections
+            convergence_by_symbol: Dict = {}
+            try:
+                cursor.execute("""
+                    SELECT symbol, COUNT(DISTINCT filing_category)
+                    FROM raw_5min_snapshots
+                    WHERE fetch_timestamp >= DATEADD(DAY, -7, GETDATE())
+                      AND filing_score >= 60
+                    GROUP BY symbol
+                """)
+                for row in cursor.fetchall():
+                    convergence_by_symbol[row[0]] = row[1] or 0
+            except Exception:
+                pass
+
+            # Batch-load recent snapshots (48h) for ALL symbols in ONE query
+            # instead of 760+ individual per-symbol queries.
+            raw_by_symbol: Dict = {}
+            cursor.execute("""
+                SELECT symbol, fetch_timestamp, revenue_crores, profit_crores, eps,
+                       operating_margin, net_margin, debt_to_equity, roe,
+                       fii_holding_percent, dii_holding_percent, promoter_holding_percent,
+                       insider_buys, insider_sells, insider_buy_quantity, insider_sell_quantity,
+                       insider_buy_value, insider_sell_value, insider_sentiment,
+                       dividend_announced, dividend_ex_date, corporate_action,
+                       governance_score, brsr_score, related_party_transactions,
+                       regulatory_violations, filing_category, filing_score,
+                       pub_date, title, description, link
+                FROM raw_5min_snapshots
+                WHERE fetch_timestamp >= DATEADD(HOUR, -48, GETDATE())
+                ORDER BY symbol, fetch_timestamp DESC
+            """)
+            for r in _rows_to_dicts(cursor):
+                raw_by_symbol.setdefault(r['symbol'], []).append(r)
+
+            # Batch-load archive_daily for ALL symbols in ONE query
+            daily_by_symbol: Dict = {}
+            cursor.execute("""
+                SELECT * FROM archive_daily
+                WHERE date >= DATEADD(DAY, -90, GETDATE())
+                ORDER BY symbol, date DESC
+            """)
+            for r in _rows_to_dicts(cursor):
+                daily_by_symbol.setdefault(r['symbol'], []).append(r)
+
+            conn.close()
+
+            db = DatabaseConnection()
+            db.connect()
+            scorer = SignalScorer(db)
+            # Patch scorer model methods to use pre-loaded in-memory data —
+            # eliminates 760+ individual DB queries per page load.
+            scorer.snapshot_model.get_recent = lambda sym, hours=24: raw_by_symbol.get(sym, [])
+            scorer.archive_model.get_daily_history = lambda sym, days=90: daily_by_symbol.get(sym, [])
+            scorer.archive_model.get_weekly_history = lambda sym, weeks=26: []
+            classifier = SignalClassifier()
+
+            results = []
+            for symbol, name in symbols:
+                try:
+                    score, breakdown = scorer.calculate_total_score(symbol)
+                    signal_type, signal_desc = classifier.classify_signal(
+                        score, {"strong_signal": 85, "buy_signal": 75, "hold_signal": 50, "watch_signal": 30},
+                        breakdown
+                    )
+                    historical = breakdown.get("historical", {})
+                    reasons = scorer.generate_reasons(symbol, breakdown)
+
+                    # --- Score delta vs 7-day avg ---
+                    avg7 = hist_avg.get(symbol)
+                    score_delta = round(breakdown.get("total", 0) - avg7, 1) if avg7 is not None else None
+
+                    # --- Convergence from pre-loaded batch (no extra DB connection) ---
+                    convergence_count = convergence_by_symbol.get(symbol, 0)
+
+                    snap_count = breakdown.get("snapshot_count", 0)
+                    unusual_activity = snap_count >= 5
+
+                    # --- Flags for filter chips ---
+                    ins_text = (reasons.get("insider") or "").lower()
+                    gov_text = (reasons.get("governance") or "").lower()
+                    fil_text = (reasons.get("filing") or "").lower()
+                    fii_text = (reasons.get("fii") or "").lower()
+                    flags = {
+                        "has_insider_buy":    "insider buy" in ins_text and "no insider" not in ins_text,
+                        "has_insider_sell":   "insider sell" in ins_text,
+                        "has_dividend":       "dividend" in gov_text,
+                        "has_buyback":        "buyback" in fil_text,
+                        "has_order_win":      "order win" in fil_text or "order" in fil_text,
+                        "has_split_bonus":    "split" in fil_text or "bonus" in fil_text,
+                        "has_pledge_release": "pledge" in fil_text and "release" in fil_text,
+                        "has_pledge":         "pledge" in fil_text and "release" not in fil_text,
+                        "fii_increasing":     "increased" in fii_text,
+                        "fii_decreasing":     "decreased" in fii_text,
+                        "unusual_activity":   unusual_activity,
+                    }
+
+                    results.append({
+                        "symbol": symbol,
+                        "name": name,
+                        "total_score": breakdown.get("total", 0),
+                        "signal_type": signal_type,
+                        "signal_desc": signal_desc,
+                        "insider": breakdown.get("insider", 0),
+                        "financial": breakdown.get("financial", 0),
+                        "fii": breakdown.get("fii", 0),
+                        "governance": breakdown.get("governance", 0),
+                        "filing": breakdown.get("filing", 0),
+                        "historical_adj": historical.get("net_adjustment", 0),
+                        "archive_days": historical.get("archive_days_available", 0),
+                        "snapshot_count": snap_count,
+                        "score_delta": score_delta,
+                        "convergence_count": convergence_count,
+                        "unusual_activity": unusual_activity,
+                        "flags": flags,
+                        "errors": breakdown.get("errors", []),
+                        "weights": dict(SCORING_WEIGHTS),
+                        "reasons": reasons,
+                    })
+                except Exception as e:
+                    results.append({
+                        "symbol": symbol,
+                        "name": name,
+                        "total_score": 0,
+                        "signal_type": "ERROR",
+                        "signal_desc": "Scoring failed",
+                        "insider": 0, "financial": 0, "fii": 0,
+                        "governance": 0, "filing": 0,
+                        "historical_adj": 0, "archive_days": 0,
+                        "snapshot_count": 0,
+                        "score_delta": None, "convergence_count": 0,
+                        "unusual_activity": False, "flags": {},
+                        "errors": [{"component": "all", "severity": "error", "reason": str(e)}],
+                        "weights": dict(SCORING_WEIGHTS),
+                        "reasons": {},
+                    })
+            db.close()
+
+            results.sort(key=lambda x: -x["total_score"])
+            # Store in cache — always, so searches also benefit from it
+            _signal_scores_cache['data'] = results
+            _signal_scores_cache['ts'] = time.time()
+
+        # Apply search filter (runs on cached or freshly computed results)
+
+        if active_filters:
+            def _matches(r):
+                flags = r.get("flags", {})
+                for f in active_filters:
+                    if not flags.get(f):
+                        return False
+                return True
+            results = [r for r in results if _matches(r)]
+
+        # Watchlist pinning: pin symbols in ?watchlist= (comma-sep) to top
+        watchlist_param = (request.args.get('watchlist', '') or '').strip()
+        if watchlist_param:
+            wl_syms = {s.strip().upper() for s in watchlist_param.split(',') if s.strip()}
+            pinned = [r for r in results if r['symbol'].upper() in wl_syms]
+            rest   = [r for r in results if r['symbol'].upper() not in wl_syms]
+            results = pinned + rest
+
         total = len(results)
-        
-        # Paginate
         paginated_results = results[offset:offset+per_page]
         total_pages = (total + per_page - 1) // per_page if per_page > 0 else 0
-        
+
         return jsonify({
             'data': paginated_results,
             'total': total,
@@ -895,6 +1096,482 @@ def api_signal_scores():
         })
     except Exception as e:
         return jsonify({"error": str(e), 'data': [], 'total': 0, 'page': 1, 'per_page': 50, 'total_pages': 0}), 500
+
+
+@app.route('/api/action-feed')
+def api_action_feed():
+    """Unified action feed from all archive tiers.
+    Params: symbol, categories (comma-sep), days (7/30/90/180/365), page, per_page, search.
+    Tier routing: 0-7d → raw_5min_snapshots, 7-90d → archive_daily, 90-180d → archive_weekly,
+    180-365d → archive_quarterly."""
+    try:
+        symbol = (request.args.get('symbol', '') or '').strip().upper()
+        categories_param = (request.args.get('categories', '') or '').strip()
+        days = int(request.args.get('days', 30))
+        days = min(max(days, 1), 365)
+        page = max(1, int(request.args.get('page', 1)))
+        per_page = min(max(1, int(request.args.get('per_page', 50))), 200)
+        search = (request.args.get('search', '') or '').strip().lower()
+        active_cats = [c.strip() for c in categories_param.split(',') if c.strip()] if categories_param else []
+
+        conn = get_db_connection()
+        cursor = conn.cursor()
+        rows = []
+
+        # ── Tier 1: raw_5min_snapshots (last 7 days) ──────────────────────────
+        # NOTE: Apply category + search filters in SQL so TOP limit doesn't cut
+        # out minority categories (e.g. "Insider Trading" = 13 rows vs "Promoter
+        # Pledge" = 3261 rows — a Python-side TOP 500 would drop Insider Trading).
+        t1_days = min(days, 7)
+        t1_filters = [
+            f"s.fetch_timestamp >= DATEADD(DAY, -{t1_days}, GETDATE())",
+            "s.filing_category IS NOT NULL",
+            "s.filing_score > 0",
+        ]
+        t1_args = []
+
+        if symbol:
+            t1_filters.append("s.symbol = ?")
+            t1_args.append(symbol)
+
+        # Push category filter into SQL using base-prefix LIKE matching
+        if active_cats:
+            cat_clauses = []
+            for cat in active_cats:
+                # Use everything before " - " as the LIKE prefix so both
+                # directions work: "Insider Trading - Buy" → LIKE 'Insider Trading%'
+                # matches DB "Insider Trading"; "Dividend" → LIKE 'Dividend%'
+                # matches DB "Dividend - Interim (₹2.0/sh)"
+                base = cat.split(' - ')[0].strip()
+                cat_clauses.append("s.filing_category LIKE ?")
+                t1_args.append(f"{base}%")
+            t1_filters.append("(" + " OR ".join(cat_clauses) + ")")
+
+        # Push symbol/company search into SQL to avoid TOP cut-off
+        if search:
+            t1_filters.append(
+                "(s.symbol LIKE ? OR COALESCE(cm.company_name,'') LIKE ?)"
+            )
+            t1_args.extend([f"%{search}%", f"%{search}%"])
+
+        t1_where = " AND ".join(t1_filters)
+        # Use a high TOP only when no category filter (broad browsing); when
+        # a category is selected, omit TOP so all matching rows are returned.
+        t1_top = "" if active_cats else "TOP 2000"
+        cursor.execute(f"""
+            SELECT {t1_top}
+                s.symbol, cm.company_name,
+                COALESCE(s.pub_date, s.fetch_timestamp) AS action_date,
+                s.filing_category, s.filing_score,
+                s.title, s.link, s.description,
+                s.corporate_action, s.dividend_announced, s.dividend_ex_date,
+                s.insider_buys, s.insider_sells,
+                s.insider_buy_value, s.insider_sell_value,
+                s.insider_buy_quantity, s.insider_sell_quantity,
+                s.insider_sentiment,
+                s.fii_holding_percent, s.dii_holding_percent, s.promoter_holding_percent,
+                'raw' AS source_tier
+            FROM raw_5min_snapshots s
+            LEFT JOIN company_master cm ON s.symbol = cm.symbol
+            WHERE {t1_where}
+            ORDER BY action_date DESC
+        """, t1_args)
+        for r in _rows_to_dicts(cursor):
+            cat = r.get('filing_category') or ''
+            cat_lower = cat.lower()
+            score = r.get('filing_score') or 0
+            # Build smart detail and value_label based on category
+            if 'insider' in cat_lower:
+                buys = r.get('insider_buys') or 0
+                sells = r.get('insider_sells') or 0
+                buy_val = float(r.get('insider_buy_value') or 0)
+                sell_val = float(r.get('insider_sell_value') or 0)
+                buy_qty = int(r.get('insider_buy_quantity') or 0)
+                sell_qty = int(r.get('insider_sell_quantity') or 0)
+                sentiment = r.get('insider_sentiment') or ''
+                base_row = {
+                    'date': _fmt_ist(r['action_date']),
+                    'symbol': r['symbol'],
+                    'company_name': r['company_name'] or r['symbol'],
+                    'source_tier': 'raw',
+                    'link': r.get('link') or '',
+                    'corporate_action': r.get('corporate_action') or '',
+                    'dividend': r.get('dividend_announced') or '',
+                    'dividend_ex_date': _fmt_ist(r.get('dividend_ex_date')) if r.get('dividend_ex_date') else '',
+                    'value': score,
+                }
+                if buys > 0:
+                    vstr = _fmt_money_val(buy_val)
+                    qty_str = f"{buy_qty:,} sh" if buy_qty > 0 else ''
+                    inner = ', '.join(filter(None, [qty_str, vstr]))
+                    detail = f"{buys} buy{'s' if buys > 1 else ''}" + (f" ({inner})" if inner else '')
+                    if sentiment:
+                        detail += f' [{sentiment}]'
+                    rows.append({**base_row, 'action_type': 'Insider Trading - Buy',
+                                 'detail': detail, 'value': buy_val or score,
+                                 'value_label': _fmt_money_val(buy_val) or f"Score {score}"})
+                if sells > 0:
+                    vstr = _fmt_money_val(sell_val)
+                    qty_str = f"{sell_qty:,} sh" if sell_qty > 0 else ''
+                    inner = ', '.join(filter(None, [qty_str, vstr]))
+                    detail = f"{sells} sell{'s' if sells > 1 else ''}" + (f" ({inner})" if inner else '')
+                    rows.append({**base_row, 'action_type': 'Insider Trading - Sell',
+                                 'detail': detail, 'value': sell_val or score,
+                                 'value_label': _fmt_money_val(sell_val) or f"Score {score}"})
+                if buys == 0 and sells == 0:
+                    detail = r.get('title') or r.get('description') or ''
+                    rows.append({**base_row, 'action_type': cat,
+                                 'detail': detail, 'value_label': f"Score {score}"})
+                continue
+            elif 'dividend' in cat_lower:
+                div_amt = r.get('dividend_announced')
+                ex_date = r.get('dividend_ex_date')
+                ex_str = _fmt_ist(ex_date) if ex_date else ''
+                if div_amt is not None:
+                    amt_f = float(div_amt)
+                    detail = f"\u20b9{amt_f:.2f}/share declared"
+                    if ex_str:
+                        detail += f" | Ex-date: {ex_str}"
+                    value_label = f"\u20b9{amt_f:.2f}/sh"
+                else:
+                    detail = r.get('title') or r.get('description') or ''
+                    if ex_str:
+                        detail += f" | Ex-date: {ex_str}"
+                    value_label = f"Score {score}"
+            else:
+                detail = r.get('title') or r.get('description') or ''
+                value_label = f"Score {score}"
+            rows.append({
+                'date': _fmt_ist(r['action_date']),
+                'symbol': r['symbol'],
+                'company_name': r['company_name'] or r['symbol'],
+                'action_type': cat,
+                'detail': detail,
+                'value': score,
+                'value_label': value_label,
+                'source_tier': 'raw',
+                'link': r.get('link') or '',
+                'corporate_action': r.get('corporate_action') or '',
+                'dividend': r.get('dividend_announced') or '',
+                'dividend_ex_date': _fmt_ist(r.get('dividend_ex_date')) if r.get('dividend_ex_date') else '',
+            })
+
+        # ── Tier 2: archive_daily (8-90 days) ─────────────────────────────────
+        if days > 7:
+            t2_days = min(days, 90)
+            sym_args2 = [symbol] if symbol else []
+            cursor.execute(f"""
+                SELECT TOP 500
+                    d.symbol, cm.company_name, d.date,
+                    d.insider_buy_count, d.insider_sell_count,
+                    d.insider_buy_value_total, d.insider_sell_value_total,
+                    d.filing_count, d.max_filing_score, d.top_filing_category,
+                    d.dividend_ex_date, d.corporate_action,
+                    d.fii_holdings, d.fii_change_daily
+                FROM archive_daily d
+                LEFT JOIN company_master cm ON d.symbol = cm.symbol
+                WHERE d.date >= DATEADD(DAY, -{t2_days}, GETDATE())
+                  AND d.date < DATEADD(DAY, -7, GETDATE())
+                  {'AND d.symbol = ?' if symbol else ''}
+                ORDER BY d.date DESC
+            """, sym_args2)
+            for r in _rows_to_dicts(cursor):
+                sym = r['symbol']
+                cname = r['company_name'] or sym
+                date_str = _fmt_ist(r['date'])
+                if (r.get('insider_buy_count') or 0) > 0:
+                    rows.append({'date': date_str, 'symbol': sym, 'company_name': cname,
+                        'action_type': 'Insider Trading - Buy',
+                        'detail': f"{r['insider_buy_count']} buys, ₹{(r['insider_buy_value_total'] or 0):.2f} Cr",
+                        'value': r.get('insider_buy_value_total') or 0,
+                        'value_label': f"₹{(r['insider_buy_value_total'] or 0):.2f} Cr",
+                        'source_tier': 'daily', 'link': '', 'corporate_action': '', 'dividend': '', 'dividend_ex_date': ''})
+                if (r.get('insider_sell_count') or 0) > 0:
+                    rows.append({'date': date_str, 'symbol': sym, 'company_name': cname,
+                        'action_type': 'Insider Trading - Sell',
+                        'detail': f"{r['insider_sell_count']} sells, ₹{(r['insider_sell_value_total'] or 0):.2f} Cr",
+                        'value': r.get('insider_sell_value_total') or 0,
+                        'value_label': f"₹{(r['insider_sell_value_total'] or 0):.2f} Cr",
+                        'source_tier': 'daily', 'link': '', 'corporate_action': '', 'dividend': '', 'dividend_ex_date': ''})
+                if r.get('top_filing_category') and (r.get('max_filing_score') or 0) > 0:
+                    rows.append({'date': date_str, 'symbol': sym, 'company_name': cname,
+                        'action_type': r['top_filing_category'],
+                        'detail': f"Best score {r['max_filing_score']}, {r.get('filing_count',0)} filings",
+                        'value': r.get('max_filing_score') or 0,
+                        'value_label': f"Score {r['max_filing_score']}",
+                        'source_tier': 'daily', 'link': '', 'corporate_action': r.get('corporate_action') or '',
+                        'dividend': '', 'dividend_ex_date': _fmt_ist(r.get('dividend_ex_date')) if r.get('dividend_ex_date') else ''})
+
+        # ── Tier 3: archive_weekly (91-180 days) ──────────────────────────────
+        if days > 90:
+            t3_days = min(days, 180)
+            sym_args3 = [symbol] if symbol else []
+            cursor.execute(f"""
+                SELECT TOP 200
+                    w.symbol, cm.company_name, w.week_end,
+                    w.insider_buys_week, w.insider_sells_week, w.insider_momentum,
+                    w.fii_change_percent, w.fii_trend,
+                    w.filing_count_week, w.max_filing_score_week
+                FROM archive_weekly w
+                LEFT JOIN company_master cm ON w.symbol = cm.symbol
+                WHERE w.week_end >= DATEADD(DAY, -{t3_days}, GETDATE())
+                  AND w.week_end < DATEADD(DAY, -90, GETDATE())
+                  {'AND w.symbol = ?' if symbol else ''}
+                ORDER BY w.week_end DESC
+            """, sym_args3)
+            for r in _rows_to_dicts(cursor):
+                sym = r['symbol']
+                cname = r['company_name'] or sym
+                date_str = _fmt_ist(r['week_end'])
+                momentum = r.get('insider_momentum') or ''
+                if (r.get('insider_buys_week') or 0) > 0 or (r.get('insider_sells_week') or 0) > 0:
+                    rows.append({'date': date_str, 'symbol': sym, 'company_name': cname,
+                        'action_type': 'Insider Activity (Weekly)',
+                        'detail': f"Buys: {r.get('insider_buys_week',0)}, Sells: {r.get('insider_sells_week',0)} | {momentum}",
+                        'value': 0, 'value_label': momentum or 'weekly',
+                        'source_tier': 'weekly', 'link': '', 'corporate_action': '', 'dividend': '', 'dividend_ex_date': ''})
+                fii_chg = r.get('fii_change_percent') or 0
+                if abs(fii_chg) >= 0.5:
+                    dir_lbl = f"▲{fii_chg:.2f}%" if fii_chg > 0 else f"▼{abs(fii_chg):.2f}%"
+                    rows.append({'date': date_str, 'symbol': sym, 'company_name': cname,
+                        'action_type': 'FII Change (Weekly)',
+                        'detail': f"FII {dir_lbl} | {r.get('fii_trend','')}",
+                        'value': fii_chg, 'value_label': dir_lbl,
+                        'source_tier': 'weekly', 'link': '', 'corporate_action': '', 'dividend': '', 'dividend_ex_date': ''})
+
+        # ── Tier 4: archive_quarterly (181-365 days) ──────────────────────────
+        if days > 180:
+            sym_args4 = [symbol] if symbol else []
+            cursor.execute(f"""
+                SELECT TOP 100
+                    q.symbol, cm.company_name, q.quarter_end,
+                    q.fiscal_year, q.quarter,
+                    q.revenue, q.revenue_growth_qoq, q.revenue_growth_yoy,
+                    q.profit, q.profit_growth_qoq, q.profit_growth_yoy,
+                    q.insider_sentiment, q.fii_entry_exit
+                FROM archive_quarterly q
+                LEFT JOIN company_master cm ON q.symbol = cm.symbol
+                WHERE q.quarter_end >= DATEADD(DAY, -365, GETDATE())
+                  AND q.quarter_end < DATEADD(DAY, -180, GETDATE())
+                  {'AND q.symbol = ?' if symbol else ''}
+                ORDER BY q.quarter_end DESC
+            """, sym_args4)
+            for r in _rows_to_dicts(cursor):
+                sym = r['symbol']
+                cname = r['company_name'] or sym
+                date_str = _fmt_ist(r['quarter_end'])
+                qtr_label = f"Q{r.get('quarter','')} {r.get('fiscal_year','')}"
+                rev = r.get('revenue') or 0
+                pft = r.get('profit') or 0
+                rows.append({'date': date_str, 'symbol': sym, 'company_name': cname,
+                    'action_type': 'Financial Results (Quarterly)',
+                    'detail': f"{qtr_label}: Rev ₹{rev:.0f}Cr, Profit ₹{pft:.0f}Cr | {r.get('insider_sentiment','')}",
+                    'value': pft, 'value_label': f"₹{pft:.0f}Cr profit",
+                    'source_tier': 'quarterly', 'link': '', 'corporate_action': '', 'dividend': '', 'dividend_ex_date': ''})
+
+        # ── FII Holdings — deduplicated per-symbol latest data ───────────────
+        # Emit rows only when a FII filter chip is selected.  These come from
+        # Annual Report snapshots that carry FII/DII/Promoter holding %.
+        if active_cats and any(c.lower().startswith('fii') for c in active_cats):
+            fii_q_args = []
+            fii_q_filters = [
+                f"s.fetch_timestamp >= DATEADD(DAY, -{days}, GETDATE())",
+                "s.fii_holding_percent > 0",
+            ]
+            if symbol:
+                fii_q_filters.append("s.symbol = ?")
+                fii_q_args.append(symbol)
+            if search:
+                fii_q_filters.append("(s.symbol LIKE ? OR COALESCE(cm.company_name,'') LIKE ?)")
+                fii_q_args.extend([f"%{search}%", f"%{search}%"])
+            fii_q_where = " AND ".join(fii_q_filters)
+            cursor.execute(f"""
+                SELECT TOP 500
+                    s.symbol, cm.company_name,
+                    COALESCE(s.pub_date, s.fetch_timestamp) AS action_date,
+                    s.fii_holding_percent, s.dii_holding_percent, s.promoter_holding_percent
+                FROM raw_5min_snapshots s
+                LEFT JOIN company_master cm ON s.symbol = cm.symbol
+                WHERE {fii_q_where}
+                ORDER BY s.fii_holding_percent DESC
+            """, fii_q_args)
+            seen_fii: set = set()
+            for r in _rows_to_dicts(cursor):
+                sym = r['symbol']
+                if sym in seen_fii:
+                    continue
+                seen_fii.add(sym)
+                fii = float(r.get('fii_holding_percent') or 0)
+                dii = r.get('dii_holding_percent')
+                prom = r.get('promoter_holding_percent')
+                parts = [f"FII: {fii:.2f}%"]
+                if dii is not None:
+                    parts.append(f"DII: {float(dii):.2f}%")
+                if prom is not None:
+                    parts.append(f"Promoter: {float(prom):.2f}%")
+                rows.append({
+                    'date': _fmt_ist(r['action_date']),
+                    'symbol': sym,
+                    'company_name': r['company_name'] or sym,
+                    'action_type': 'FII Holdings',
+                    'detail': ' | '.join(parts),
+                    'value': fii,
+                    'value_label': f"FII {fii:.2f}%",
+                    'source_tier': 'raw',
+                    'link': '', 'corporate_action': '', 'dividend': '', 'dividend_ex_date': '',
+                })
+
+        conn.close()
+
+        # Apply category filter — forward-only prefix match so:
+        #   chip "Dividend" matches "Dividend - Interim (₹2.0/sh)" (specific DB value)
+        #   chip "Buyback" matches "Buyback - Active" (specific DB value)
+        #   chip "Insider Trading - Buy" only matches exact "Insider Trading - Buy"
+        #     (NOT the generic raw "Insider Trading" rows, which have no Buy/Sell info)
+        if active_cats:
+            def _cat_match(action_type, filters):
+                at = action_type.lower()
+                for f in filters:
+                    fl = f.lower()
+                    if at == fl or at.startswith(fl):
+                        return True
+                return False
+            rows = [r for r in rows if _cat_match(r['action_type'], active_cats)]
+
+        # Apply search
+        if search:
+            rows = [r for r in rows if search in r['symbol'].lower()
+                    or search in r['company_name'].lower()
+                    or search in r['action_type'].lower()
+                    or search in r['detail'].lower()]
+
+        # Sort newest first
+        rows.sort(key=lambda x: x['date'], reverse=True)
+
+        total = len(rows)
+        paginated = rows[(page - 1) * per_page: page * per_page]
+        total_pages = (total + per_page - 1) // per_page if per_page > 0 else 0
+
+        return jsonify({'data': paginated, 'total': total, 'page': page,
+                        'per_page': per_page, 'total_pages': total_pages})
+    except Exception as e:
+        logger.error(f"action-feed error: {e}")
+        return jsonify({'error': str(e), 'data': [], 'total': 0, 'page': 1,
+                        'per_page': 50, 'total_pages': 0}), 500
+
+
+@app.route('/api/dividend-calendar')
+def api_dividend_calendar():
+    """Upcoming and recent ex-dividend dates (next 90 days + past 30 days)."""
+    try:
+        conn = get_db_connection()
+        cursor = conn.cursor()
+        events = []
+
+        # From raw snapshots (most current)
+        cursor.execute("""
+            SELECT DISTINCT s.symbol, cm.company_name,
+                   s.dividend_announced, s.dividend_ex_date,
+                   s.title, s.link
+            FROM raw_5min_snapshots s
+            LEFT JOIN company_master cm ON s.symbol = cm.symbol
+            WHERE s.dividend_ex_date IS NOT NULL
+              AND s.dividend_ex_date >= DATEADD(DAY, -30, GETDATE())
+              AND s.dividend_ex_date <= DATEADD(DAY, 90, GETDATE())
+            ORDER BY s.dividend_ex_date
+        """)
+        seen = set()
+        for r in _rows_to_dicts(cursor):
+            key = (r['symbol'], str(r.get('dividend_ex_date', '')))
+            if key in seen:
+                continue
+            seen.add(key)
+            ex_date = r.get('dividend_ex_date')
+            days_to = (ex_date.date() - datetime.now(IST_TZ).date()).days if ex_date else None
+            events.append({
+                'symbol': r['symbol'],
+                'company_name': r['company_name'] or r['symbol'],
+                'amount': r.get('dividend_announced') or '',
+                'ex_date': _fmt_ist(ex_date),
+                'ex_date_raw': ex_date.isoformat() if ex_date else '',
+                'days_to': days_to,
+                'title': r.get('title') or '',
+                'link': r.get('link') or '',
+            })
+
+        # From archive_daily (historical)
+        cursor.execute("""
+            SELECT DISTINCT d.symbol, cm.company_name, d.dividend_ex_date
+            FROM archive_daily d
+            LEFT JOIN company_master cm ON d.symbol = cm.symbol
+            WHERE d.dividend_ex_date IS NOT NULL
+              AND d.dividend_ex_date >= DATEADD(DAY, -30, GETDATE())
+              AND d.dividend_ex_date <= DATEADD(DAY, 90, GETDATE())
+            ORDER BY d.dividend_ex_date
+        """)
+        for r in _rows_to_dicts(cursor):
+            key = (r['symbol'], str(r.get('dividend_ex_date', '')))
+            if key in seen:
+                continue
+            seen.add(key)
+            ex_date = r.get('dividend_ex_date')
+            days_to = (ex_date.date() - datetime.now(IST_TZ).date()).days if ex_date else None
+            events.append({
+                'symbol': r['symbol'],
+                'company_name': r['company_name'] or r['symbol'],
+                'amount': '',
+                'ex_date': _fmt_ist(ex_date),
+                'ex_date_raw': ex_date.isoformat() if ex_date else '',
+                'days_to': days_to,
+                'title': '', 'link': '',
+            })
+
+        conn.close()
+        events.sort(key=lambda x: x.get('ex_date_raw') or '')
+        return jsonify({'events': events, 'total': len(events)})
+    except Exception as e:
+        logger.error(f"dividend-calendar error: {e}")
+        return jsonify({'events': [], 'total': 0, 'error': str(e)})
+
+
+@app.route('/api/sector-summary')
+def api_sector_summary():
+    """Sector-level aggregation from company_master + recent snapshots."""
+    try:
+        conn = get_db_connection()
+        cursor = conn.cursor()
+        cursor.execute("""
+            SELECT cm.sector,
+                   COUNT(DISTINCT cm.symbol) AS company_count,
+                   COUNT(DISTINCT s.symbol) AS active_count,
+                   AVG(CAST(s.filing_score AS FLOAT)) AS avg_filing_score,
+                   SUM(CASE WHEN s.filing_category LIKE '%Insider Trading - Buy%' THEN 1 ELSE 0 END) AS insider_buys,
+                   SUM(CASE WHEN s.filing_category LIKE '%Dividend%' THEN 1 ELSE 0 END) AS dividends,
+                   SUM(CASE WHEN s.filing_category LIKE '%Buyback%' THEN 1 ELSE 0 END) AS buybacks
+            FROM company_master cm
+            LEFT JOIN raw_5min_snapshots s
+                   ON s.symbol = cm.symbol
+                  AND s.fetch_timestamp >= DATEADD(DAY, -7, GETDATE())
+            WHERE cm.sector IS NOT NULL AND cm.sector != ''
+            GROUP BY cm.sector
+            ORDER BY active_count DESC, avg_filing_score DESC
+        """)
+        sectors = []
+        for r in _rows_to_dicts(cursor):
+            sectors.append({
+                'sector': r['sector'],
+                'company_count': r['company_count'] or 0,
+                'active_count': r['active_count'] or 0,
+                'avg_filing_score': round(r['avg_filing_score'] or 0, 1),
+                'insider_buys': r['insider_buys'] or 0,
+                'dividends': r['dividends'] or 0,
+                'buybacks': r['buybacks'] or 0,
+            })
+        conn.close()
+        return jsonify({'sectors': sectors, 'total': len(sectors)})
+    except Exception as e:
+        logger.error(f"sector-summary error: {e}")
+        return jsonify({'sectors': [], 'total': 0, 'error': str(e)})
 
 
 @app.route('/api/health')

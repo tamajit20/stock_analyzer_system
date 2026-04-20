@@ -24,6 +24,7 @@ class NotificationSystem {
             // Per-type toggles (persisted in localStorage)
             notifyBuySignals: true,
             notifyTopStocks: true,
+            topStocksHighOnly: false,  // when true, only notify for rating > 90
             notifyFileIssues: false   // off by default — too noisy
         };
         
@@ -298,7 +299,7 @@ class NotificationSystem {
         }
 
         // Wire up config toggle checkboxes
-        ['notifyBuySignals', 'notifyTopStocks', 'notifyFileIssues'].forEach(key => {
+        ['notifyBuySignals', 'notifyTopStocks', 'topStocksHighOnly', 'notifyFileIssues'].forEach(key => {
             const el = document.getElementById(`pref_${key}`);
             if (el) {
                 el.checked = this.permissions[key];
@@ -333,7 +334,7 @@ class NotificationSystem {
         if (!modal || !list) return;
 
         // Sync checkboxes to current prefs
-        ['notifyBuySignals', 'notifyTopStocks', 'notifyFileIssues'].forEach(key => {
+        ['notifyBuySignals', 'notifyTopStocks', 'topStocksHighOnly', 'notifyFileIssues'].forEach(key => {
             const el = document.getElementById(`pref_${key}`);
             if (el) el.checked = this.permissions[key];
         });
@@ -419,6 +420,7 @@ class NotificationSystem {
             toast: this.permissions.toast,
             notifyBuySignals: this.permissions.notifyBuySignals,
             notifyTopStocks: this.permissions.notifyTopStocks,
+            topStocksHighOnly: this.permissions.topStocksHighOnly,
             notifyFileIssues: this.permissions.notifyFileIssues
         }));
     }
@@ -504,7 +506,8 @@ class NotificationSystem {
             const updated = { ...seen };
             data.data.forEach(stock => {
                 const score = stock.rating_score;
-                if (typeof score !== 'number' || score <= 80) return;
+                const threshold = this.permissions.topStocksHighOnly ? 90 : 80;
+                if (typeof score !== 'number' || score <= threshold) return;
 
                 // Coarse fingerprint: round score to nearest 5, use category + hv count
                 const roundedScore = Math.round(score / 5) * 5;

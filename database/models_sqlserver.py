@@ -256,6 +256,7 @@ class CompanyModel:
                       industry: str = None, market_cap_crores: float = None,
                       exchange: str = None, isin: str = None,
                       bse_code: int = None, nse_code: int = None,
+                      face_value: float = None,
                       company_name_fallback: str = None, **kwargs) -> int:
         """Create or update company record.
         
@@ -279,13 +280,14 @@ class CompanyModel:
                     isin = COALESCE(?, isin),
                     bse_code = COALESCE(?, bse_code),
                     nse_code = COALESCE(?, nse_code),
+                    face_value = COALESCE(?, face_value),
                     updated_at = SYSDATETIME()
             WHEN NOT MATCHED THEN
-                INSERT (symbol, company_name, sector, industry, market_cap_crores, exchange, isin, bse_code, nse_code, created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, SYSDATETIME(), SYSDATETIME());
+                INSERT (symbol, company_name, sector, industry, market_cap_crores, exchange, isin, bse_code, nse_code, face_value, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, SYSDATETIME(), SYSDATETIME());
             """
-            self.db.execute(sql, (symbol, company_name, sector, industry, market_cap_crores, exchange, isin, bse_code, nse_code,
-                                  symbol, insert_name, sector, industry, market_cap_crores, exchange, isin, bse_code, nse_code))
+            self.db.execute(sql, (symbol, company_name, sector, industry, market_cap_crores, exchange, isin, bse_code, nse_code, face_value,
+                                  symbol, insert_name, sector, industry, market_cap_crores, exchange, isin, bse_code, nse_code, face_value))
             self.db.commit()
             logger.debug(f"Company record created/updated: {symbol}")
         except Exception as e:

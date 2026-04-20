@@ -4,7 +4,8 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Stock Analyzer - Dashboard</title>
-    <link rel="stylesheet" href="{{ url_for('static',filename='style.css') }}?v=15">
+    <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='6' fill='%231e40af'/><polyline points='4,24 10,14 16,18 22,8 28,12' fill='none' stroke='white' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'/></svg>">
+    <link rel="stylesheet" href="{{ url_for('static',filename='style.css') }}?v=17">
 </head>
 <body>
     <!-- Toast Notification Container -->
@@ -29,6 +30,10 @@
                         <input type="checkbox" id="pref_notifyTopStocks" checked>
                         Top Stocks (rating &gt;80)
                     </label>
+                    <label class="notif-toggle-label" style="margin-left:1.2em">
+                        <input type="checkbox" id="pref_topStocksHighOnly">
+                        &nbsp;Score &gt;90 only
+                    </label>
                     <label class="notif-toggle-label">
                         <input type="checkbox" id="pref_notifyFileIssues">
                         File processing issues
@@ -46,48 +51,50 @@
         </div>
     </div>
     
-    <div class="container">
-        <!-- Header -->
-        <header class="header">
-            <div class="header-content">
-                <h1>Stock Analyzer Dashboard</h1>
-                <p class="subtitle">RSS Feed Analysis &amp; Market Intelligence</p>
+    <div class="app-shell">
+        <!-- Thin top bar -->
+        <header class="top-bar">
+            <div class="top-bar-title">&#9642; Stock Analyzer</div>
+            <div class="top-bar-stats">
+                <span class="tb-stat"><span id="totalEntries">0</span> Entries</span>
+                <span class="tb-stat"><span id="totalCompanies">0</span> Co.</span>
+                <span class="tb-stat"><span id="totalFiles">0</span> Files</span>
+                <span class="tb-stat"><span id="entriesWithSymbols">0</span> Sym.</span>
             </div>
-            <div class="header-inline-stats">
-                <div class="inline-stat"><span id="totalEntries">0</span><span class="inline-stat-label">Entries</span></div>
-                <div class="inline-stat"><span id="totalCompanies">0</span><span class="inline-stat-label">Companies</span></div>
-                <div class="inline-stat"><span id="totalFiles">0</span><span class="inline-stat-label">Files</span></div>
-                <div class="inline-stat"><span id="entriesWithSymbols">0</span><span class="inline-stat-label">Symbols</span></div>
-            </div>
-            <div class="header-status">
+            <div class="top-bar-right">
+                <span class="tb-update">Updated: <span id="lastUpdate">--:--:--</span></span>
                 <button id="notificationCenterBtn" class="notification-center-btn" title="View notifications">
-                    <span class="bell-icon">🔔</span>
+                    <span class="bell-icon">&#128276;</span>
                     <span class="notification-badge" id="notificationBadge">0</span>
                 </button>
                 <span class="status-light" id="statusLight"></span>
-                <span id="statusText">Connecting...</span>
+                <span id="statusText" style="font-size:0.75rem">Connecting...</span>
             </div>
         </header>
 
-        <!-- Tab Navigation -->
-        <div class="tab-nav">
-            <button class="tab-btn active" data-tab="entries">RSS Entries</button>
-            <button class="tab-btn" data-tab="companies">Companies</button>
-            <button class="tab-btn" data-tab="top-stocks">Top Stocks</button>
-            <button class="tab-btn" data-tab="signal-scores">Signal Scores</button>
-            <button class="tab-btn" data-tab="files">Files</button>
-            <button class="tab-btn" data-tab="file-issues">File Issues</button>
-            <button class="tab-btn" data-tab="alerts">Alerts</button>
-        </div>
+        <!-- Main: sidebar + content -->
+        <div class="main-layout">
+            <!-- Left sidebar tabs -->
+            <nav class="sidebar-nav">
+                <button class="tab-btn active" data-tab="entries">RSS Entries</button>
+                <button class="tab-btn" data-tab="companies">Companies</button>
+                <button class="tab-btn" data-tab="top-stocks">Top Stocks</button>
+                <button class="tab-btn" data-tab="signal-scores">Signal Scores</button>
+                <button class="tab-btn" data-tab="actions">Actions</button>
+                <button class="tab-btn" data-tab="files">Files</button>
+                <button class="tab-btn" data-tab="file-issues">File Issues</button>
+                <button class="tab-btn" data-tab="alerts">Alerts</button>
+            </nav>
 
         <!-- Tab Content -->
-        <div class="tab-content">
+            <div class="tab-content">
             <!-- RSS Entries Tab -->
             <section class="card tab-pane active" id="tab-entries">
                 <h2>Latest Data Snapshots <small style="font-weight:normal;color:#6b7280;font-size:0.6em">(click a row to see details)</small></h2>
                 <div class="table-search-bar">
                     <input type="text" id="entriesSearch" class="table-search-input" placeholder="Search symbol, company, title, category..." autocomplete="off">
                     <button class="table-search-clear" id="entriesSearchClear" title="Clear">&#10005;</button>
+                    <button class="tab-refresh-btn" title="Refresh">&#8635; Refresh</button>
                 </div>
                 <div class="table-wrapper">
                     <div class="table-container">
@@ -137,6 +144,7 @@
                 <div class="table-search-bar">
                     <input type="text" id="companiesSearch" class="table-search-input" placeholder="Search symbol, company, sector, exchange..." autocomplete="off">
                     <button class="table-search-clear" id="companiesSearchClear" title="Clear">&#10005;</button>
+                    <button class="tab-refresh-btn" title="Refresh">&#8635; Refresh</button>
                 </div>
                 <div class="table-wrapper">
                     <div class="table-container">
@@ -185,6 +193,7 @@
                 <div class="table-search-bar">
                     <input type="text" id="topStocksSearch" class="table-search-input" placeholder="Search symbol or company name..." autocomplete="off">
                     <button class="table-search-clear" id="topStocksSearchClear" title="Clear">&#10005;</button>
+                    <button class="tab-refresh-btn" title="Refresh">&#8635; Refresh</button>
                 </div>
                 <div class="table-wrapper">
                     <div class="table-container">
@@ -232,10 +241,13 @@
             <!-- Signal Scores Tab -->
             <section class="card tab-pane" id="tab-signal-scores">
                 <h2>Signal Scores <small style="font-weight:normal;color:#6b7280;font-size:0.6em">(composite: Insider + Financial + FII + Governance + Filing)</small></h2>
+
                 <div class="table-search-bar">
                     <input type="text" id="signalScoresSearch" class="table-search-input" placeholder="Search symbol or company name..." autocomplete="off">
                     <button class="table-search-clear" id="signalScoresSearchClear" title="Clear">&#10005;</button>
+                    <button class="tab-refresh-btn" title="Refresh">&#8635; Refresh</button>
                 </div>
+
                 <div class="table-wrapper">
                     <div class="table-container">
                         <table class="data-table" id="signalScoresTable">
@@ -278,12 +290,93 @@
                 </div>
             </section>
 
+            <!-- Actions Tab -->
+            <section class="card tab-pane" id="tab-actions">
+                <h2>Action Feed <small style="font-weight:normal;color:#6b7280;font-size:0.6em">(corporate actions from all data tiers)</small></h2>
+
+                <!-- Dividend calendar strip -->
+                <div class="dividend-calendar-strip" id="dividendCalendarStrip">
+                    <span class="divCal-label">Ex-Dates:</span>
+                    <span id="dividendCalendarItems" class="divCal-items">Loading...</span>
+                </div>
+
+                <!-- Controls -->
+                <div class="action-feed-controls">
+                    <div class="duration-selector">
+                        <button class="dur-btn active" data-days="7">7d</button>
+                        <button class="dur-btn" data-days="30">30d</button>
+                        <button class="dur-btn" data-days="90">3m</button>
+                        <button class="dur-btn" data-days="180">6m</button>
+                        <button class="dur-btn" data-days="365">1y</button>
+                    </div>
+                    <div class="table-search-bar" style="margin:0;flex:1;max-width:320px;">
+                        <input type="text" id="actionsSearch" class="table-search-input" placeholder="Search symbol, company, action..." autocomplete="off">
+                        <button class="table-search-clear" id="actionsSearchClear" title="Clear">&#10005;</button>
+                    </div>
+                    <button class="tab-refresh-btn" title="Refresh">&#8635; Refresh</button>
+                </div>
+
+                <!-- Category filter chips -->
+                <div class="filter-chips" id="actionFilterChips">
+                    <span class="filter-chip-label">Category:</span>
+                    <button class="filter-chip act-cat-chip active" data-cat="">All</button>
+                    <button class="filter-chip act-cat-chip" data-cat="Insider Trading - Buy">▲ Insider Buy</button>
+                    <button class="filter-chip act-cat-chip" data-cat="Insider Trading - Sell">▼ Insider Sell</button>
+                    <button class="filter-chip act-cat-chip" data-cat="Dividend">Dividend</button>
+                    <button class="filter-chip act-cat-chip" data-cat="Buyback">Buyback</button>
+                    <button class="filter-chip act-cat-chip" data-cat="Order Win">Order Win</button>
+                    <button class="filter-chip act-cat-chip" data-cat="Stock Split/Bonus">Split/Bonus</button>
+                    <button class="filter-chip act-cat-chip" data-cat="Financial Results">Financials</button>
+                    <button class="filter-chip act-cat-chip" data-cat="Promoter Pledge">Pledge</button>
+                    <button class="filter-chip act-cat-chip" data-cat="FII">FII Activity</button>
+                </div>
+
+                <div class="table-wrapper">
+                    <div class="table-container">
+                        <table class="data-table" id="actionsTable">
+                            <thead>
+                                <tr>
+                                    <th style="width:140px">Date</th>
+                                    <th style="width:90px">Symbol</th>
+                                    <th>Company</th>
+                                    <th style="width:160px">Action Type</th>
+                                    <th>Detail</th>
+                                    <th style="width:90px">Value</th>
+                                    <th style="width:60px">Source</th>
+                                </tr>
+                            </thead>
+                            <tbody id="actionsTableBody">
+                                <tr><td colspan="7" class="loading">Loading actions...</td></tr>
+                            </tbody>
+                        </table>
+                    </div>
+                    <div class="pagination-controls" id="actionsPagination">
+                        <div class="pagination-info">
+                            <label>Per page:
+                                <select id="actionsPerPage" class="page-size-select">
+                                    <option value="25">25</option>
+                                    <option value="50" selected>50</option>
+                                    <option value="100">100</option>
+                                </select>
+                            </label>
+                            <span id="actionsPageInfo" style="margin-left:20px;">Page 1 of 1</span>
+                        </div>
+                        <div class="pagination-buttons">
+                            <button id="actionsPrevBtn" class="pagination-btn">&lt; Previous</button>
+                            <span id="actionsPageNumbers" class="page-numbers"></span>
+                            <button id="actionsNextBtn" class="pagination-btn">Next &gt;</button>
+                        </div>
+                    </div>
+                </div>
+            </section>
+
             <!-- Files Tab -->
             <section class="card tab-pane" id="tab-files">
                 <h2>Processed Files</h2>
                 <div class="table-search-bar">
                     <input type="text" id="filesSearch" class="table-search-input" placeholder="Search file name or status..." autocomplete="off">
                     <button class="table-search-clear" id="filesSearchClear" title="Clear">&#10005;</button>
+                    <button class="tab-refresh-btn" title="Refresh">&#8635; Refresh</button>
                 </div>
                 <div class="table-wrapper">
                     <div class="table-container">
@@ -328,6 +421,7 @@
                 <div class="table-search-bar">
                     <input type="text" id="fileIssuesSearch" class="table-search-input" placeholder="Search URL, issue type, message..." autocomplete="off">
                     <button class="table-search-clear" id="fileIssuesSearchClear" title="Clear">&#10005;</button>
+                    <button class="tab-refresh-btn" title="Refresh">&#8635; Refresh</button>
                 </div>
                 <div class="table-wrapper">
                     <div class="table-container">
@@ -373,22 +467,20 @@
             <section class="card tab-pane" id="tab-alerts">
                 <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
                     <h2 style="margin:0;">Notification History</h2>
-                    <button id="clearNotifHistoryBtn" class="notif-clear-btn" title="Clear all notifications">Clear All</button>
+                    <div style="display:flex;gap:8px;">
+                        <button class="tab-refresh-btn" title="Refresh">&#8635; Refresh</button>
+                        <button id="clearNotifHistoryBtn" class="notif-clear-btn" title="Clear all notifications">Clear All</button>
+                    </div>
                 </div>
                 <div class="alerts-container" id="alertsContainer">
                     <div class="loading">Loading notifications...</div>
                 </div>
             </section>
-        </div>
+            </div>
+        </div><!-- end main-layout -->
+    </div><!-- end app-shell -->
 
-        <!-- Footer -->
-        <footer class="footer">
-            <p>Stock Analyzer System v1.0 | Last Updated: <span id="lastUpdate">--:--:--</span></p>
-            <p><small>Data refreshes every 10 seconds | RSS feeds: 27 sources</small></p>
-        </footer>
-    </div>
-
-    <script src="{{ url_for('static', filename='dashboard.js') }}?v=18"></script>
+    <script src="{{ url_for('static', filename='dashboard.js') }}?v=20"></script>
     <script src="{{ url_for('static', filename='notifications.js') }}?v=7"></script>
 </body>
 </html>

@@ -23,6 +23,18 @@
         "/^d:/Share/StockAnalyzer/stock_analyzer_system/venv/Scripts/python\\.exe test_sync_cycle\\.py$/": {
             "approve": true,
             "matchCommandLine": true
+        },
+        "/^node --check \"d:\\\\Share\\\\StockAnalyzer\\\\stock_analyzer_system\\\\dashboard\\\\static\\\\dashboard\\.js\" 2>&1; Write-Host \"Exit: \\$LASTEXITCODE\"$/": {
+            "approve": true,
+            "matchCommandLine": true
+        },
+        "/^Set-ExecutionPolicy -Scope Process -ExecutionPolicy RemoteSigned\n& d:\\\\Share\\\\StockAnalyzer\\\\stock_analyzer_system\\\\venv\\\\Scripts\\\\Activate\\.ps1\npython -m py_compile d:\\\\Share\\\\StockAnalyzer\\\\stock_analyzer_system\\\\download_nse_list\\.py 2>&1\npython -m py_compile d:\\\\Share\\\\StockAnalyzer\\\\stock_analyzer_system\\\\symbol_lookup\\.py 2>&1\npython -m py_compile d:\\\\Share\\\\StockAnalyzer\\\\stock_analyzer_system\\\\scheduler\\\\scheduler\\.py 2>&1\npython -m py_compile d:\\\\Share\\\\StockAnalyzer\\\\stock_analyzer_system\\\\dashboard_server\\.py 2>&1\nWrite-Host \"All OK: \\$LASTEXITCODE\"$/": {
+            "approve": true,
+            "matchCommandLine": true
+        },
+        "/^python -m py_compile download_nse_list\\.py; python -m py_compile symbol_lookup\\.py; python -m py_compile scheduler/scheduler\\.py; python -m py_compile dashboard_server\\.py; Write-Host \"All syntax OK\"$/": {
+            "approve": true,
+            "matchCommandLine": true
         }
     }
 }

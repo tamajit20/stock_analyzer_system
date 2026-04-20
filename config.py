@@ -448,11 +448,12 @@ GOVERNANCE_SCORING = {
     "rpt_10_to_100cr": 0,             # 10–100 Cr — normal range, neutral
     "rpt_100_to_500cr": -5,           # 100–500 Cr — elevated, mild concern
     "rpt_above_500cr": -6,            # > 500 Cr — elevated, but normal for conglomerates
-    # Dividend amount tiers (dividend_announced per share in rupees)
-    "dividend_above_50rs": 12,        # > ₹50/share — very generous
-    "dividend_20_to_50rs": 8,         # ₹20–50/share — strong
-    "dividend_5_to_20rs": 5,          # ₹5–20/share — decent
-    "dividend_below_5rs": 2,          # < ₹5/share — token
+    # Dividend tiers as % of face value (standard Indian market metric)
+    # e.g. ₹10 dividend on ₹2 FV = 500% → top tier
+    "dividend_pct_above_500": 12,     # > 500% of FV — very generous (e.g. ₹10 on ₹2 FV)
+    "dividend_pct_200_to_500": 8,     # 200–500% of FV — strong
+    "dividend_pct_50_to_200": 5,      # 50–200% of FV — decent
+    "dividend_pct_below_50": 2,       # < 50% of FV — token
     "no_dividend": 0,
 }
 
@@ -594,6 +595,11 @@ DIVIDEND_SCORES = {
     "interim_base": 72,
     "final_base": 72,
     "cap": 95,
+    # % of face value tiers (used when face value is known — preferred over flat ₹ tiers)
+    "pct_above_500": 12,    # >500% of FV — very generous (e.g. ₹10 on ₹2 FV)
+    "pct_200_to_500": 8,    # 200–500% of FV — strong
+    "pct_50_to_200": 5,     # 50–200% of FV — decent
+    "pct_below_50": 2,      # <50% of FV — token
 }
 
 # Credit rating sub-scores
