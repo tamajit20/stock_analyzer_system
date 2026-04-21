@@ -414,6 +414,38 @@ FINANCIAL_SCORING = {
     "revenue_1000_to_10000cr": 7,    # 1000–10,000 Cr — solid scale
     "revenue_100_to_1000cr": 4,      # 100–1000 Cr — growing
     "revenue_below_100cr": 0,        # < 100 Cr — early stage
+    # Operating cash flow (sourced from IFIndAs financial results)
+    "positive_ocf_bonus": 5,         # FCF-positive company
+    "negative_ocf_penalty": -5,      # Cash burn
+    # Net margin % — relative metric (rewards efficient small-caps)
+    "net_margin_above_20pct": 10,
+    "net_margin_10_20pct": 6,
+    "net_margin_5_10pct": 3,
+    "net_margin_negative": -5,
+    # ROE % — return on equity (normalised by equity base, scale-independent)
+    "roe_above_25pct": 10,
+    "roe_15_25pct": 7,
+    "roe_10_15pct": 4,
+    "roe_5_10pct": 2,
+    "roe_negative": -5,
+    # Governance / audit quality
+    "qualified_audit_penalty": 15,   # Qualified/adverse/disclaimer opinion — major red flag
+    "sme_risk_penalty": 5,           # SME platform stock — higher risk profile
+    # Liquidity (current ratio)
+    "current_ratio_good": 5,         # >= 2.0 — healthy liquidity buffer
+    "current_ratio_ok": 3,           # 1.5–2.0 — adequate
+    "current_ratio_bad": -8,         # < 1.0 — liquidity crisis risk
+    # Interest coverage (EBITDA / interest expense)
+    "interest_coverage_good": 5,     # >= 5× — very comfortably covered
+    "interest_coverage_ok": 3,       # 2–5× — manageable
+    "interest_coverage_bad": -10,    # < 1× — cannot service debt from operations
+    # EBITDA margin %
+    "ebitda_margin_above_25": 5,     # > 25% — excellent operational efficiency
+    "ebitda_margin_above_15": 3,     # 15–25% — good
+    "ebitda_margin_above_10": 1,     # 10–15% — acceptable
+    # Free cash flow quality
+    "positive_fcf_bonus": 5,         # Positive FCF — cash generative business
+    "negative_fcf_penalty": -3,      # Negative FCF — burning cash
 }
 
 # FII scoring details
@@ -661,6 +693,10 @@ RATING_FORMULA = {
     "volume_bonus_per_filing": 0.5,
     "volume_bonus_max": 5,
     "recent_decay_threshold": 0.5,     # decay >= this counts as "recent"
+    # Financial health bonus (sourced from financial_results table)
+    # Capped at ±15 so it influences but doesn't dominate filing-based score
+    "financial_health_bonus_max": 25,    # raised: liquidity + coverage + FCF add headroom
+    "financial_health_penalty_max": -10,
 }
 
 # ============================================================================

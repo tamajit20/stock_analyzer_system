@@ -536,6 +536,7 @@ async function loadStockEntries(symbol) {
                 <span class="rb-item">Weighted Avg (top scores × time decay): <b>${s.weighted_avg}</b></span>
                 <span class="rb-item">+ Diversity Bonus: <b>${s.diversity_bonus}</b></span>
                 <span class="rb-item">+ Volume Bonus (recent only): <b>${s.volume_bonus}</b></span>
+                ${s.financial_health_bonus != null && s.financial_health_bonus !== 0 ? `<span class="rb-item">+ Financial Health: <b style="color:${s.financial_health_bonus >= 0 ? '#4ade80' : '#f87171'}">${s.financial_health_bonus >= 0 ? '+' : ''}${s.financial_health_bonus}</b></span>` : ''}
                 <span class="rb-item">= Final: <b>${s.rating_score}</b> (cap 100)</span>
             </div>
             <div class="rb-detail">Top effective scores: [${topScores}] &nbsp;|&nbsp; Categories: ${catPills}</div>

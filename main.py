@@ -39,13 +39,14 @@ from database.models_sqlserver import (
     SnapshotModel,
     SignalModel,
     UnmatchedRecordModel,
+    FinancialResultsModel,
 )
 from sync_engine.file_sync import FileSyncEngine, FileSyncStats
 from sync_engine.file_archive import FileArchiveManager
 from sync_engine.deduplicator import DeduplicationEngine, DuplicationStats
 from parsers.rss_parser import RSSParser, DataExtractor
 from filing_scorer import classify_filing
-from filing_downloader import extract_filing_content, parse_xbrl_structured_data, _logged_issues_cache
+from filing_downloader import extract_filing_content, parse_xbrl_structured_data, parse_ifindas_structured, _logged_issues_cache
 from analysis.signal_scorer import SignalScorer, SignalClassifier, SignalExplainer
 from alerts.alert_manager import AlertManager, AlertFilter, AlertLogger
 from scheduler.scheduler import SchedulerManager
@@ -233,14 +234,8 @@ class StockAnalyzerApp:
                         rec["_source_file"] = source_filename
                     all_records.extend(records)
 
-                    # Update manifest
-                    self.file_sync.scanner.update_manifest(
-                        file_path,
-                        "PROCESSED",
-                        record_count=len(records),
-                    )
-                    
-                    # Track successfully processed files for archiving
+                    # Track successfully parsed files — manifest and archive
+                    # are updated only AFTER DB write succeeds (see Step 4 below).
                     files_processed_successfully.append(file_path)
                     
                 except Exception as e:
@@ -248,24 +243,6 @@ class StockAnalyzerApp:
 
             logger.info(f"  Parsed {len(all_records)} records total")
             timer.mark_checkpoint("parsing_end")
-
-            # Step 2.5: Archive processed files
-            timer.mark_checkpoint("archive_start")
-            logger.info("Step 2.5: Archiving processed files...")
-            
-            if files_processed_successfully:
-                archive_stats = self.file_archive.archive_batch(
-                    files_processed_successfully,
-                    file_type="RSS"
-                )
-                cycle_stats["files_archived"] = archive_stats["successful"]
-                cycle_stats["archive_failures"] = archive_stats["failed"]
-                logger.info(
-                    f"  Archived {archive_stats['successful']} files, "
-                    f"{archive_stats['failed']} failures"
-                )
-            
-            timer.mark_checkpoint("archive_end")
 
             # Step 3: De-duplication
             timer.mark_checkpoint("dedup_start")
@@ -367,6 +344,26 @@ class StockAnalyzerApp:
                                 if ca_data.get('dividend_announced'):
                                     snapshot_kwargs['dividend_announced'] = ca_data['dividend_announced']
 
+                        # Parse IFIndAs structured financial results (BSE quarterly/annual)
+                        link_url = record.get("link", "")
+                        if link_url and 'ifindas.html' in link_url.lower():
+                            ifindas_data = parse_ifindas_structured(link_url)
+                            if ifindas_data:
+                                # Store in financial_results table (persistent, beyond 7-day TTL)
+                                try:
+                                    fin_model = FinancialResultsModel(self.db)
+                                    fin_model.upsert(symbol, ifindas_data)
+                                except Exception as _fe:
+                                    logger.warning("Failed to store financial result for %s: %s", symbol, _fe)
+                                # Merge financial metrics into snapshot (for immediate signal scoring)
+                                snap_fin = ifindas_data.get('_snapshot_data', {})
+                                for col, val in snap_fin.items():
+                                    snapshot_kwargs[col] = val
+                                # Use the structured text summary as filing_content if it's richer
+                                if ifindas_data.get('_text_summary') and len(
+                                        ifindas_data['_text_summary']) > len(filing_content):
+                                    snapshot_kwargs['filing_content'] = ifindas_data['_text_summary']
+
                         # Store snapshot (returns -1 if duplicate)
                         row_id = snapshot_model.add_snapshot(
                             symbol=symbol,
@@ -404,6 +401,37 @@ class StockAnalyzerApp:
 
             logger.info(f"  Stored {stored_count} records, skipped {skipped_count} (no symbol)")
             timer.mark_checkpoint("storage_end")
+
+            # Step 4.5: Archive files and update manifests — only after DB write succeeds.
+            # Doing this after DB write ensures a restart can safely reprocess any
+            # files that were parsed but never stored (they won't have been archived yet).
+            timer.mark_checkpoint("archive_start")
+            logger.info("Step 4.5: Archiving processed files...")
+
+            if files_processed_successfully:
+                archive_stats = self.file_archive.archive_batch(
+                    files_processed_successfully,
+                    file_type="RSS"
+                )
+                cycle_stats["files_archived"] = archive_stats["successful"]
+                cycle_stats["archive_failures"] = archive_stats["failed"]
+                logger.info(
+                    f"  Archived {archive_stats['successful']} files, "
+                    f"{archive_stats['failed']} failures"
+                )
+                # Mark manifest PROCESSED only for files that were archived
+                # (i.e. DB write completed for this cycle).
+                for file_path in files_processed_successfully:
+                    try:
+                        self.file_sync.scanner.update_manifest(
+                            file_path,
+                            "PROCESSED",
+                            record_count=0,  # already committed to DB
+                        )
+                    except Exception as _me:
+                        logger.warning("Failed to update manifest for %s: %s", file_path, _me)
+
+            timer.mark_checkpoint("archive_end")
 
             # Step 5: Calculate signals — only for symbols active this cycle
             timer.mark_checkpoint("signal_start")

@@ -13,7 +13,7 @@ Score range: 0-100
 
 import re
 from datetime import datetime, timedelta, timezone
-from typing import Tuple
+from typing import Tuple, Dict, List, Optional
 
 _IST = timezone(timedelta(hours=5, minutes=30))
 def _now_ist(): return datetime.now(_IST).replace(tzinfo=None)
@@ -491,12 +491,173 @@ def _time_decay(filing_date_str, now: datetime = None) -> float:
         return TIME_DECAY_UNKNOWN
 
 
-def calculate_stock_rating(entries: list, face_value: float = None) -> dict:
+def _calculate_financial_health_bonus(
+        financial_data: Optional[Dict],
+        financial_history: Optional[List[Dict]]) -> float:
+    """
+    Compute a financial health adjustment for the Top Stocks rating,
+    sourced from the financial_results table.
+
+    Scoring uses both absolute AND relative metrics so small-caps with
+    excellent margins / ROE are rewarded alongside large-caps:
+
+      Profitability (absolute) : −10 to +8
+      Revenue scale (absolute) : 0 to +4
+      Net margin %  (relative) : −2 to +3   ← NEW: rewards efficient small-caps
+      ROE %         (relative) : 0 to +4    ← NEW: return on equity
+      Operating margin %       : 0 to +3
+      Debt-to-equity           : −3 to +2
+      QoQ profit growth %      : 0 to +3
+      Governance penalties     : −10 max
+    """
+    if not financial_data:
+        return 0.0
+
+    def _f(key): return float(financial_data.get(key) or 0)
+
+    profit_cr  = _f('net_profit')
+    revenue_cr = _f('revenue_operations')
+    op_margin  = _f('operating_margin')
+    net_margin = _f('net_margin')
+    d2e        = _f('debt_to_equity')
+    total_eq   = _f('total_equity')
+    # Annualised profit: use stored ROE/YTD first, then period-aware factor
+    ann_factor = float(financial_data.get('annualization_factor') or 4.0)
+    profit_ytd = _f('net_profit_ytd') or (profit_cr * ann_factor)
+
+    bonus = 0.0
+
+    # ── Absolute profitability (size signal) ─────────────────────────────────
+    if profit_cr < 0:
+        bonus -= 10
+    elif profit_cr >= 1000:
+        bonus += 8
+    elif profit_cr >= 100:
+        bonus += 6
+    elif profit_cr >= 10:
+        bonus += 3
+    # < 10 Cr positive: +0
+
+    # ── Revenue scale (size signal) ──────────────────────────────────────────
+    if revenue_cr >= 10000:
+        bonus += 4
+    elif revenue_cr >= 1000:
+        bonus += 3
+    elif revenue_cr >= 100:
+        bonus += 1
+
+    # ── Net margin % (relative — rewards efficient small-caps) ───────────────
+    if net_margin >= 20:
+        bonus += 3
+    elif net_margin >= 10:
+        bonus += 2
+    elif net_margin >= 5:
+        bonus += 1
+    elif net_margin < 0:
+        bonus -= 2   # additional nudge on top of the absolute loss penalty
+
+    # ── ROE % (stored annualised value — uses actual period_months factor) ─────────
+    # Use the pre-computed roe field when available; compute as fallback.
+    roe = float(financial_data.get('roe') or 0)
+    if not roe and total_eq > 0:
+        roe = profit_ytd / total_eq * 100
+    if roe >= 25:
+        bonus += 4
+    elif roe >= 15:
+        bonus += 3
+    elif roe >= 10:
+        bonus += 2
+    elif roe >= 5:
+        bonus += 1
+    elif roe < 0:
+        bonus -= 2
+
+    # ── Operating margin % ───────────────────────────────────────────────────
+    if op_margin >= 25:
+        bonus += 3
+    elif op_margin >= 20:
+        bonus += 2
+    elif op_margin >= 15:
+        bonus += 1
+
+    # ── Debt-to-equity ───────────────────────────────────────────────────────
+    if d2e and d2e < 0.5:
+        bonus += 2
+    elif d2e and d2e > 2.0:
+        bonus -= 3
+    # ── Liquidity (current ratio) ──────────────────────────────────────────
+    current_ratio = float(financial_data.get('current_ratio') or 0)
+    if current_ratio >= 2.0:
+        bonus += 2
+    elif current_ratio >= 1.5:
+        bonus += 1
+    elif 0 < current_ratio < 1.0:
+        bonus -= 3   # significant liquidity risk
+
+    # ── Interest coverage (EBITDA / finance costs) ──────────────────────────
+    interest_cov = float(financial_data.get('interest_coverage') or 0)
+    if interest_cov >= 5:
+        bonus += 2
+    elif interest_cov >= 2:
+        bonus += 1
+    elif 0 < interest_cov < 1:
+        bonus -= 4   # cannot service debt from operations
+
+    # ── EBITDA margin % ──────────────────────────────────────────────────
+    ebitda_margin = float(financial_data.get('ebitda_margin') or 0)
+    if ebitda_margin >= 25:
+        bonus += 2
+    elif ebitda_margin >= 15:
+        bonus += 1
+
+    # ── Free cash flow quality ─────────────────────────────────────────────
+    fcf = float(financial_data.get('free_cash_flow') or 0)
+    if fcf > 0:
+        bonus += 2   # cash generative — quality signal
+    elif fcf < 0 and profit_cr > 0:
+        bonus -= 1   # profitable but cash-consuming (working capital strain?)
+    # ── QoQ profit growth % ──────────────────────────────────────────────────
+    if financial_history and len(financial_history) >= 2:
+        cur_p  = float(financial_history[0].get('net_profit') or 0)
+        prev_p = float(financial_history[1].get('net_profit') or 0)
+        if cur_p and prev_p and prev_p != 0:
+            growth = (cur_p - prev_p) / abs(prev_p) * 100
+            if growth >= 20:
+                bonus += 3
+            elif growth >= 10:
+                bonus += 2
+            elif growth >= 5:
+                bonus += 1
+
+    max_bonus   = RATING_FORMULA.get("financial_health_bonus_max", 20)
+    max_penalty = RATING_FORMULA.get("financial_health_penalty_max", -10)
+
+    # ── Governance penalties ──────────────────────────────────────────────────
+    audit_op = (financial_data.get('audit_opinion') or '').lower()
+    if audit_op and ('qualified' in audit_op or 'adverse' in audit_op
+                     or 'disclaimer' in audit_op):
+        bonus -= 8
+
+    co_type = (financial_data.get('type_of_company') or '').lower()
+    if 'sme' in co_type:
+        bonus -= 2
+
+    return max(max_penalty, min(max_bonus, bonus))
+
+
+def calculate_stock_rating(entries: list, face_value: float = None,
+                           financial_data: Optional[Dict] = None,
+                           financial_history: Optional[List[Dict]] = None) -> dict:
     """
     Calculate an overall stock rating based on all its filings.
     
     Each filing's score is multiplied by a time decay factor so old
     filings (like a 2023 buyback viewed in 2026) get nearly zeroed out.
+
+    Optional ``financial_data`` (latest quarterly result) and
+    ``financial_history`` (last N quarters) from the financial_results
+    table add a financial health bonus/penalty of up to ±15 pts so that
+    the Top Stocks tab reflects actual business fundamentals.
     
     Returns dict with rating_score, breakdown components, etc.
     """
@@ -512,6 +673,7 @@ def calculate_stock_rating(entries: list, face_value: float = None) -> dict:
             'weighted_avg': 0,
             'diversity_bonus': 0,
             'volume_bonus': 0,
+            'financial_health_bonus': 0,
             'top_scores': [],
         }
     
@@ -595,8 +757,13 @@ def calculate_stock_rating(entries: list, face_value: float = None) -> dict:
         RATING_FORMULA["volume_bonus_max"],
     )
     
+    # Financial health bonus — use latest quarterly result if supplied
+    financial_health_bonus = _calculate_financial_health_bonus(
+        financial_data, financial_history
+    )
+
     # Final rating (capped at 100)
-    rating_score = min(round(weighted_avg + diversity_bonus + volume_bonus, 1), 100)
+    rating_score = min(round(weighted_avg + diversity_bonus + volume_bonus + financial_health_bonus, 1), 100)
     
     # Rating label
     if rating_score >= 80:
@@ -634,5 +801,6 @@ def calculate_stock_rating(entries: list, face_value: float = None) -> dict:
         'weighted_avg': round(weighted_avg, 1),
         'diversity_bonus': round(diversity_bonus, 1),
         'volume_bonus': round(volume_bonus, 1),
+        'financial_health_bonus': round(financial_health_bonus, 1),
         'top_scores': scored_entries[:top_n],
     }

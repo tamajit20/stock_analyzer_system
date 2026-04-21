@@ -58,7 +58,7 @@ BASE_DIR = Path(__file__).parent.resolve()
 sys.path.insert(0, str(BASE_DIR))
 from filing_scorer import classify_filing, calculate_stock_rating
 from analysis.signal_scorer import SignalScorer, SignalClassifier
-from database.models import DatabaseConnection
+from database.models import DatabaseConnection, FinancialResultsModel
 from config import DATABASE_CONFIG, SCORING_WEIGHTS
 from symbol_lookup import SymbolLookup
 
@@ -340,7 +340,7 @@ def get_top_stocks(page: int = 1, per_page: int = 50, search: str = '') -> Dict:
             if src:
                 stock_sources[sym].add(src)
         
-        # Get company names and dates
+        # Get company names and dates (collect into list immediately)
         cursor.execute("""
             SELECT s.symbol, cm.company_name,
                    COUNT(*) as entry_count,
@@ -350,13 +350,45 @@ def get_top_stocks(page: int = 1, per_page: int = 50, search: str = '') -> Dict:
             LEFT JOIN company_master cm ON s.symbol = cm.symbol
             GROUP BY s.symbol, cm.company_name
         """)
-        
+        company_rows = list(_rows_to_dicts(cursor))
+
+        # Batch-load financial results (last 2 quarters per symbol)
+        # so calculate_stock_rating can apply a financial health bonus.
+        fin_latest: Dict[str, dict] = {}      # symbol -> latest result
+        fin_history: Dict[str, list] = {}     # symbol -> [q0, q1] newest first
+        try:
+            cursor.execute("""
+                SELECT *
+                FROM (
+                    SELECT *,
+                           ROW_NUMBER() OVER (PARTITION BY symbol ORDER BY period_end DESC) AS _rn
+                    FROM financial_results
+                ) t
+                WHERE _rn <= 2
+            """)
+            for row in _rows_to_dicts(cursor):
+                sym = row.get('symbol', '')
+                if not sym:
+                    continue
+                if sym not in fin_history:
+                    fin_history[sym] = []
+                fin_history[sym].append(row)
+            for sym, rows in fin_history.items():
+                fin_latest[sym] = rows[0]
+        except Exception as _fe:
+            logger.debug("financial_results not available yet: %s", _fe)
+
         stocks = []
         lu = _get_symbol_lookup()
-        for row in _rows_to_dicts(cursor):
+        for row in company_rows:
             sym = row['symbol']
             fv = lu.get_face_value(sym) if lu else None
-            rating = calculate_stock_rating(stock_entries.get(sym, []), face_value=fv)
+            rating = calculate_stock_rating(
+                stock_entries.get(sym, []),
+                face_value=fv,
+                financial_data=fin_latest.get(sym),
+                financial_history=fin_history.get(sym),
+            )
             stocks.append({
                 'symbol': sym,
                 'name': row['company_name'] or '',
@@ -373,6 +405,7 @@ def get_top_stocks(page: int = 1, per_page: int = 50, search: str = '') -> Dict:
                 'weighted_avg': rating['weighted_avg'],
                 'diversity_bonus': rating['diversity_bonus'],
                 'volume_bonus': rating['volume_bonus'],
+                'financial_health_bonus': rating['financial_health_bonus'],
                 'top_scores': rating['top_scores'],
             })
         

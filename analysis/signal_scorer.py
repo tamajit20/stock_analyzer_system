@@ -16,6 +16,7 @@ from database.models import (
     CompanyModel,
     SnapshotModel,
     ArchiveModel,
+    FinancialResultsModel,
 )
 from config import (
     SCORING_WEIGHTS,
@@ -42,6 +43,7 @@ class SignalScorer:
         self.snapshot_model = SnapshotModel(db)
         self.archive_model = ArchiveModel(db)
         self.company_model = CompanyModel(db)
+        self.fin_results_model = FinancialResultsModel(db)
 
     def calculate_total_score(self, symbol: str) -> Tuple[float, Dict]:
         """
@@ -86,7 +88,7 @@ class SignalScorer:
             # failure doesn't zero the entire score.
             component_methods = {
                 "insider": self._calculate_insider_score,
-                "financial": self._calculate_financial_score,
+                "financial": lambda snaps: self._calculate_financial_score(snaps, symbol),
                 "fii": self._calculate_fii_score,
                 "governance": lambda snaps: self._calculate_governance_score(snaps, symbol),
                 "filing": self._calculate_filing_score,
@@ -225,56 +227,106 @@ class SignalScorer:
 
         return max(0, min(100, score))
 
-    def _calculate_financial_score(self, snapshots: List[Dict]) -> float:
-        """Calculate financial metrics score (0-100) using growth rates + absolute magnitude."""
+    def _calculate_financial_score(self, snapshots: List[Dict], symbol: str = None) -> float:
+        """
+        Calculate financial metrics score (0-100).
+
+        Priority order for data:
+          1. Financial figures in recent snapshots (revenue_crores, profit_crores …)
+             populated when an IFIndAs filing was processed.
+          2. financial_results table — most recent quarterly result (persistent,
+             beyond the 7-day snapshot TTL).
+        """
         if not snapshots:
             return 0
 
         latest = snapshots[0]
         score = 0
 
-        # --- Growth-based scoring (existing) ---
-        # Profit growth (require at least 3 snapshots for trend)
-        if len(snapshots) >= 3:
-            current_profit = float(latest.get("profit_crores") or 0)
-            prev_profit = float(snapshots[-1].get("profit_crores") or 0)
-            # Only calculate growth when both periods have real non-zero data
-            if current_profit != 0 and prev_profit != 0:
-                profit_growth = self._calculate_growth(current_profit, prev_profit)
+        # ── Resolve financial data ───────────────────────────────────────────
+        # Prefer snapshot data; fall back to financial_results table if empty.
+        revenue_cr = float(latest.get("revenue_crores") or 0)
+        profit_cr  = float(latest.get("profit_crores") or 0)
+        op_margin  = float(latest.get("operating_margin") or 0)
+        d2e        = float(latest.get("debt_to_equity") or 0)
 
-                if 5 <= profit_growth < 10:
-                    score += FINANCIAL_SCORING["profit_growth_5_10pct"]
-                elif 10 <= profit_growth < 20:
-                    score += FINANCIAL_SCORING["profit_growth_10_20pct"]
-                elif profit_growth >= 20:
-                    score += FINANCIAL_SCORING["profit_growth_20pct_plus"]
+        # Try to get from DB if snapshot has no financial data
+        fin_db: Optional[Dict] = None
+        if not revenue_cr and not profit_cr:
+            try:
+                fin_db = self.fin_results_model.get_latest(symbol or '') if symbol else None
+            except Exception:
+                fin_db = None
 
-        # Operating margins
-        operating_margin = float(latest.get("operating_margin") or 0)
-        if operating_margin > 20:
+        if fin_db:
+            revenue_cr = float(fin_db.get("revenue_operations") or 0)
+            profit_cr  = float(fin_db.get("net_profit") or 0)
+            op_margin  = float(fin_db.get("operating_margin") or 0)
+            d2e        = float(fin_db.get("debt_to_equity") or 0)
+
+        # ── QoQ growth from financial_results table ──────────────────────────
+        # If we have at least 2 quarters in the table, compute real QoQ growth.
+        qoq_revenue_growth = 0.0
+        qoq_profit_growth  = 0.0
+        try:
+            sym_for_lookup = symbol or ''
+            history = self.fin_results_model.get_last_n(sym_for_lookup, n=5) if sym_for_lookup else []
+            if len(history) >= 2:
+                cur_rev  = float(history[0].get("revenue_operations") or 0)
+                prev_rev = float(history[1].get("revenue_operations") or 0)
+                cur_pft  = float(history[0].get("net_profit") or 0)
+                prev_pft = float(history[1].get("net_profit") or 0)
+                if cur_rev and prev_rev:
+                    qoq_revenue_growth = self._calculate_growth(cur_rev, prev_rev)
+                if cur_pft and prev_pft:
+                    qoq_profit_growth  = self._calculate_growth(cur_pft, prev_pft)
+                # Override snapshot-derived values if DB table is more up-to-date
+                if not revenue_cr:
+                    revenue_cr = float(history[0].get("revenue_operations") or 0)
+                if not profit_cr:
+                    profit_cr  = float(history[0].get("net_profit") or 0)
+                if not op_margin:
+                    op_margin  = float(history[0].get("operating_margin") or 0)
+                if not d2e:
+                    d2e = float(history[0].get("debt_to_equity") or 0)
+        except Exception:
+            pass
+
+        # Snapshot-based trend (fallback when financial_results table is empty)
+        if not qoq_profit_growth and len(snapshots) >= 3:
+            sp_cur  = float(latest.get("profit_crores") or 0)
+            sp_prev = float(snapshots[-1].get("profit_crores") or 0)
+            if sp_cur and sp_prev:
+                qoq_profit_growth = self._calculate_growth(sp_cur, sp_prev)
+        if not qoq_revenue_growth and len(snapshots) >= 3:
+            sr_cur  = float(latest.get("revenue_crores") or 0)
+            sr_prev = float(snapshots[-1].get("revenue_crores") or 0)
+            if sr_cur and sr_prev:
+                qoq_revenue_growth = self._calculate_growth(sr_cur, sr_prev)
+
+        # ── QoQ profit growth ────────────────────────────────────────────────
+        if qoq_profit_growth >= 20:
+            score += FINANCIAL_SCORING["profit_growth_20pct_plus"]
+        elif qoq_profit_growth >= 10:
+            score += FINANCIAL_SCORING["profit_growth_10_20pct"]
+        elif 5 <= qoq_profit_growth < 10:
+            score += FINANCIAL_SCORING["profit_growth_5_10pct"]
+
+        # ── QoQ revenue growth ───────────────────────────────────────────────
+        if qoq_revenue_growth >= 15:
+            score += FINANCIAL_SCORING["revenue_growth_15pct_plus"]
+
+        # ── Margin ──────────────────────────────────────────────────────────
+        if op_margin > 20:
             score += FINANCIAL_SCORING["margin_improvement_200bps"]
 
-        # Revenue growth
-        if len(snapshots) >= 3:
-            current_revenue = float(latest.get("revenue_crores") or 0)
-            prev_revenue = float(snapshots[-1].get("revenue_crores") or 0)
-            if current_revenue != 0 and prev_revenue != 0:
-                revenue_growth = self._calculate_growth(current_revenue, prev_revenue)
-                if revenue_growth >= 15:
-                    score += FINANCIAL_SCORING["revenue_growth_15pct_plus"]
-
-        # Debt
-        debt_to_equity = float(latest.get("debt_to_equity") or 0)
-        if debt_to_equity and debt_to_equity < 0.5:
+        # ── Debt-to-equity ───────────────────────────────────────────────────
+        if d2e and d2e < 0.5:
             score += FINANCIAL_SCORING["debt_reduced_bonus"]
-        elif debt_to_equity and debt_to_equity > 1.5:
+        elif d2e and d2e > 1.5:
             score += FINANCIAL_SCORING["debt_increased_penalty"]
 
-        # --- Absolute magnitude scoring (new) ---
-        profit_cr = float(latest.get("profit_crores") or 0)
-        revenue_cr = float(latest.get("revenue_crores") or 0)
-
-        # Profit magnitude
+        # ── Absolute profit magnitude ────────────────────────────────────────
         if profit_cr < 0:
             score += FINANCIAL_SCORING["profit_negative_penalty"]
         elif profit_cr >= 1000:
@@ -286,7 +338,7 @@ class SignalScorer:
         else:
             score += FINANCIAL_SCORING["profit_below_10cr"]
 
-        # Revenue magnitude
+        # ── Absolute revenue magnitude ───────────────────────────────────────
         if revenue_cr >= 10000:
             score += FINANCIAL_SCORING["revenue_above_10000cr"]
         elif revenue_cr >= 1000:
@@ -296,6 +348,101 @@ class SignalScorer:
         else:
             score += FINANCIAL_SCORING["revenue_below_100cr"]
 
+        # ── Net margin % (relative — rewards efficient small-caps equally) ────
+        # A small-cap with ₹50 Cr profit on ₹100 Cr revenue (50% margin) should
+        # score higher than a large-cap with ₹200 Cr on ₹20,000 Cr (1% margin).
+        fin_src_nm = fin_db or (history[0] if 'history' in dir() and history else None)
+        net_margin = float((fin_src_nm or {}).get('net_margin') or 0) if fin_src_nm else 0
+        if net_margin >= 20:
+            score += FINANCIAL_SCORING.get("net_margin_above_20pct", 10)
+        elif net_margin >= 10:
+            score += FINANCIAL_SCORING.get("net_margin_10_20pct", 6)
+        elif net_margin >= 5:
+            score += FINANCIAL_SCORING.get("net_margin_5_10pct", 3)
+        elif net_margin < 0:
+            score += FINANCIAL_SCORING.get("net_margin_negative", -5)
+
+        # ── ROE % (stored annualised value — uses actual period_months factor) ─────
+        # Uses the pre-computed roe field (period-aware); computes as fallback.
+        if fin_src_nm:
+            total_eq   = float(fin_src_nm.get('total_equity') or 0)
+            roe        = float(fin_src_nm.get('roe') or 0)
+            if not roe and total_eq > 0:
+                ann_fac    = float(fin_src_nm.get('annualization_factor') or 4.0)
+                profit_ytd = float(fin_src_nm.get('net_profit_ytd') or 0) or (profit_cr * ann_fac)
+                roe = profit_ytd / total_eq * 100
+            if roe >= 25:
+                score += FINANCIAL_SCORING.get("roe_above_25pct", 10)
+            elif roe >= 15:
+                score += FINANCIAL_SCORING.get("roe_15_25pct", 7)
+            elif roe >= 10:
+                score += FINANCIAL_SCORING.get("roe_10_15pct", 4)
+            elif roe >= 5:
+                score += FINANCIAL_SCORING.get("roe_5_10pct", 2)
+            elif roe < 0:
+                score += FINANCIAL_SCORING.get("roe_negative", -5)
+
+        # ── Liquidity (current ratio) ─────────────────────────────────────────
+        if fin_src_nm:
+            current_ratio = float(fin_src_nm.get('current_ratio') or 0)
+            if current_ratio >= 2.0:
+                score += FINANCIAL_SCORING.get("current_ratio_good", 5)
+            elif current_ratio >= 1.5:
+                score += FINANCIAL_SCORING.get("current_ratio_ok", 3)
+            elif 0 < current_ratio < 1.0:
+                score += FINANCIAL_SCORING.get("current_ratio_bad", -8)
+
+        # ── Interest coverage (EBITDA / finance costs) ────────────────────────
+        if fin_src_nm:
+            interest_cov = float(fin_src_nm.get('interest_coverage') or 0)
+            if interest_cov >= 5:
+                score += FINANCIAL_SCORING.get("interest_coverage_good", 5)
+            elif interest_cov >= 2:
+                score += FINANCIAL_SCORING.get("interest_coverage_ok", 3)
+            elif 0 < interest_cov < 1:
+                score += FINANCIAL_SCORING.get("interest_coverage_bad", -10)
+
+        # ── EBITDA margin % ───────────────────────────────────────────────────
+        if fin_src_nm:
+            ebitda_margin = float(fin_src_nm.get('ebitda_margin') or 0)
+            if ebitda_margin >= 25:
+                score += FINANCIAL_SCORING.get("ebitda_margin_above_25", 5)
+            elif ebitda_margin >= 15:
+                score += FINANCIAL_SCORING.get("ebitda_margin_above_15", 3)
+            elif ebitda_margin >= 10:
+                score += FINANCIAL_SCORING.get("ebitda_margin_above_10", 1)
+
+        # ── Free cash flow quality ────────────────────────────────────────────
+        if fin_src_nm:
+            fcf = float(fin_src_nm.get('free_cash_flow') or 0)
+            if fcf > 0:
+                score += FINANCIAL_SCORING.get("positive_fcf_bonus", 5)
+            elif fcf < 0:
+                score += FINANCIAL_SCORING.get("negative_fcf_penalty", -3)
+
+        # ── Operating cash flow bonus (IFIndAs-sourced only) ─────────────────
+        ocf = 0.0
+        if fin_db:
+            ocf = float(fin_db.get("operating_cashflow") or 0)
+        elif history:
+            ocf = float(history[0].get("operating_cashflow") or 0) if 'history' in dir() else 0
+        if ocf > 0:
+            score += FINANCIAL_SCORING.get("positive_ocf_bonus", 5)
+        elif ocf < 0:
+            score += FINANCIAL_SCORING.get("negative_ocf_penalty", -5)
+
+        # ── Audit opinion quality (from financial_results table) ─────────────
+        fin_src = fin_db or (history[0] if 'history' in dir() and history else None)
+        if fin_src:
+            audit_op = (fin_src.get('audit_opinion') or '').lower()
+            if audit_op and ('qualified' in audit_op or 'adverse' in audit_op
+                             or 'disclaimer' in audit_op):
+                score -= FINANCIAL_SCORING.get("qualified_audit_penalty", 15)
+
+            co_type = (fin_src.get('type_of_company') or '').lower()
+            if 'sme' in co_type:
+                score -= FINANCIAL_SCORING.get("sme_risk_penalty", 5)
+
         return max(0, min(100, score))
 
     def _calculate_fii_score(self, snapshots: List[Dict]) -> float:
@@ -304,21 +451,22 @@ class SignalScorer:
             return 0
 
         latest = snapshots[0]
-        fii_current = latest.get("fii_holding_percent") or 0
-        fii_prev = (snapshots[-1].get("fii_holding_percent") or 0) if len(snapshots) > 1 else fii_current
+        fii_current = float(latest.get("fii_holding_percent") or 0)
+        fii_prev_raw = snapshots[-1].get("fii_holding_percent") if len(snapshots) > 1 else None
+        # Only treat prev as known if it was explicitly stored (not NULL).
+        # NULL means data wasn't available yet — don't confuse with a real 0%.
+        fii_prev_known = fii_prev_raw is not None
+        fii_prev = float(fii_prev_raw) if fii_prev_known else fii_current
 
         score = 0
 
         # --- Change-based scoring (existing) ---
-        fii_current = float(fii_current)
-        fii_prev = float(fii_prev)
-
-        if fii_current == 0 and fii_prev == 0:
+        if fii_current == 0 and (not fii_prev_known or fii_prev == 0):
             # No FII data / zero holding — give no points; fii_below_5pct
             # absolute tier will add 0 anyway, so leave score at 0.
             score = 0
         else:
-            fii_change = fii_current - fii_prev
+            fii_change = (fii_current - fii_prev) if fii_prev_known else 0
 
             if fii_change < 0:
                 score = FII_SCORING["heavy_exit_penalty"]
@@ -331,8 +479,8 @@ class SignalScorer:
             else:
                 score = FII_SCORING["increase_2pct_plus"]
 
-            # Re-entry bonus (was 0, now positive)
-            if fii_prev == 0 and fii_current > 0:
+            # Re-entry bonus: only if prev was a real 0 (not missing data)
+            if fii_prev_known and fii_prev == 0 and fii_current > 0:
                 score += FII_SCORING["reentry_bonus"]
 
         # --- Absolute FII holding level (new) ---
@@ -845,18 +993,22 @@ class SignalScorer:
 
             # ── FII ──────────────────────────────────────────────────────────
             fii_curr = float(latest.get("fii_holding_percent") or 0)
-            fii_prev = float(snapshots[-1].get("fii_holding_percent") or 0) if len(snapshots) > 1 else fii_curr
-            fii_change = fii_curr - fii_prev
+            fii_prev_raw = snapshots[-1].get("fii_holding_percent") if len(snapshots) > 1 else None
+            # Only report change/re-entry if historical value was actually stored (not NULL).
+            # NULL means no data existed yet, not that FII held 0%.
+            fii_prev_known = fii_prev_raw is not None
+            fii_prev = float(fii_prev_raw) if fii_prev_known else fii_curr
+            fii_change = (fii_curr - fii_prev) if fii_prev_known else 0
 
             fii_parts = []
             if fii_curr > 0:
                 fii_parts.append(f"FII holds {fii_curr:.1f}% of shares")
-            if abs(fii_change) >= 0.01:
+            if fii_prev_known and abs(fii_change) >= 0.01:
                 direction = "\u25b2 increased" if fii_change > 0 else "\u25bc decreased"
                 fii_parts.append(f"Holding {direction} by {abs(fii_change):.2f}% in recent window")
-            if fii_prev == 0 and fii_curr > 0:
+            if fii_prev_known and fii_prev == 0 and fii_curr > 0:
                 fii_parts.append("FII re-entry detected (was 0%)")
-            if fii_curr == 0 and fii_prev == 0:
+            if fii_curr == 0 and (not fii_prev_known or fii_prev == 0):
                 fii_parts.append("No FII holding data available")
             reasons["fii"] = "; ".join(fii_parts) if fii_parts else "No FII data"
 

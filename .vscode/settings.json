@@ -35,6 +35,8 @@
         "/^python -m py_compile download_nse_list\\.py; python -m py_compile symbol_lookup\\.py; python -m py_compile scheduler/scheduler\\.py; python -m py_compile dashboard_server\\.py; Write-Host \"All syntax OK\"$/": {
             "approve": true,
             "matchCommandLine": true
-        }
+        },
+        "Get-NetTCPConnection": true,
+        "Get-Process": true
     }
 }

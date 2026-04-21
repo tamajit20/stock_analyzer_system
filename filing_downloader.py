@@ -19,6 +19,9 @@ def modular_extract_filing_content(url: str) -> str:
     data = _download(url)
     if not data:
         return ''
+    # IFIndAs financial results HTML — return structured text summary
+    if 'ifindas.html' in lower_url:
+        return _extract_ifindas_html(data, url)
     # Try registry by file extension
     for ext, parser in _PARSER_REGISTRY.items():
         if lower_url.endswith(ext):
@@ -246,6 +249,9 @@ def extract_filing_content(url: str) -> str:
     data = _download(url)
     if not data:
         return ''
+    # IFIndAs financial results HTML
+    if 'ifindas.html' in lower_url:
+        return _extract_ifindas_html(data, url)
     # Known types
     if lower_url.endswith('.xml'):
         return _extract_xml_text(data)
@@ -1383,6 +1389,55 @@ def parse_xbrl_structured_data(url: str) -> Optional[dict]:
         logger.warning(f"Unknown file type and failed to decode for {url}: {e}")
         _log_file_issue(url, 'unknown', 'decode_error', str(e), '')
         return None
+
+# ---------------------------------------------------------------------------
+# IFIndAs HTML — Integrated Finance Ind AS filing (BSE quarterly/annual results)
+# ---------------------------------------------------------------------------
+
+def _extract_ifindas_html(html_bytes: bytes, url: str) -> str:
+    """Extract a plain-text financial summary from an IFIndAs HTML page.
+    Called by modular_extract_filing_content so the text ends up in filing_content."""
+    try:
+        from parsers.financial_results_parser import parse_financial_results_html
+        parsed = parse_financial_results_html(html_bytes, url)
+        summary = parsed.get('_text_summary', '')
+        return summary[:MAX_TEXT_LENGTH] if summary else ''
+    except Exception as e:
+        logger.warning("IFIndAs HTML extraction failed for %s: %s", url, e)
+        # Graceful fallback: strip tags and return raw text
+        try:
+            import re as _re
+            raw = html_bytes.decode('utf-8', errors='replace')
+            clean = _re.sub(r'<[^>]+>', ' ', raw)
+            clean = _re.sub(r'\s+', ' ', clean).strip()
+            return clean[:MAX_TEXT_LENGTH]
+        except Exception:
+            return ''
+
+
+def parse_ifindas_structured(url: str) -> Optional[dict]:
+    """
+    Download and parse an IFIndAs HTML financial results page.
+
+    Returns a dict with:
+      - Full financial data fields (revenue_operations, net_profit, etc.)
+      - _snapshot_data : dict of raw_5min_snapshots-compatible column names
+      - _text_summary  : plain-text summary for filing_content
+    Returns None if the URL is not an IFIndAs page or download fails.
+    """
+    if not url or 'ifindas.html' not in url.lower():
+        return None
+    data = _download(url)
+    if not data:
+        return None
+    try:
+        from parsers.financial_results_parser import parse_financial_results_html
+        parsed = parse_financial_results_html(data, url)
+        return parsed if parsed else None
+    except Exception as e:
+        logger.warning("parse_ifindas_structured failed for %s: %s", url, e)
+        return None
+
 
 # ---------------------------------------------------------------------------
 # File Issue Logging (to database)

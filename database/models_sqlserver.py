@@ -44,9 +44,12 @@ class SQLServerConnection:
             self.connection.commit()
 
     def rollback(self):
-        """Rollback the current transaction."""
+        """Rollback the current transaction. Silently ignores errors (e.g. dead connection)."""
         if self.connection:
-            self.connection.rollback()
+            try:
+                self.connection.rollback()
+            except Exception as e:
+                logger.warning("Rollback failed (connection may be dead): %s", e)
 
     def execute(self, sql: str, params=None):
         """Execute SQL query and return cursor."""
@@ -178,6 +181,62 @@ class FileIssueModel:
         except Exception as e:
             logger.error(f"Failed to fetch file issues from DB: {e}")
             return []
+
+    def get_distinct_urls(self, url_pattern: str = None) -> List[Dict]:
+        """Return distinct URLs (and their most recent issue_type) from file_issues.
+        Optionally filter by SQL LIKE pattern on url (e.g. '%IFIndAs.html%')."""
+        if url_pattern:
+            sql = (
+                "SELECT url, MAX(id) as latest_id, MAX(issue_type) as issue_type "
+                "FROM file_issues WHERE url LIKE ? "
+                "GROUP BY url ORDER BY latest_id DESC"
+            )
+            return self.db.fetch_all(sql, (url_pattern,)) or []
+        else:
+            sql = (
+                "SELECT url, MAX(id) as latest_id, MAX(issue_type) as issue_type "
+                "FROM file_issues GROUP BY url ORDER BY latest_id DESC"
+            )
+            return self.db.fetch_all(sql) or []
+
+    def delete_by_url(self, url: str) -> int:
+        """Delete all file_issues rows for a given URL. Returns rows deleted."""
+        try:
+            cursor = self.db.execute("DELETE FROM file_issues WHERE url=?", (url,))
+            self.db.commit()
+            return cursor.rowcount if cursor else 0
+        except Exception as e:
+            logger.error(f"Failed to delete file_issues for url {url}: {e}")
+            self.db.rollback()
+            return 0
+
+    def delete_by_pattern(self, url_pattern: str) -> int:
+        """Delete all file_issues rows where url LIKE pattern. Returns rows deleted."""
+        try:
+            cursor = self.db.execute("DELETE FROM file_issues WHERE url LIKE ?", (url_pattern,))
+            self.db.commit()
+            return cursor.rowcount if cursor else 0
+        except Exception as e:
+            logger.error(f"Failed to delete file_issues for pattern {url_pattern}: {e}")
+            self.db.rollback()
+            return 0
+
+    def delete_duplicates(self) -> int:
+        """Keep only the most recent row (MAX id) per URL, delete all older duplicates.
+        Returns total rows deleted."""
+        sql = (
+            "DELETE FROM file_issues WHERE id NOT IN ("
+            "  SELECT MAX(id) FROM file_issues GROUP BY url"
+            ")"
+        )
+        try:
+            cursor = self.db.execute(sql)
+            self.db.commit()
+            return cursor.rowcount if cursor else 0
+        except Exception as e:
+            logger.error(f"Failed to deduplicate file_issues: {e}")
+            self.db.rollback()
+            return 0
 
 
 class FileManifestModel:
@@ -581,6 +640,377 @@ class ArchiveModel:
         return self.db.fetch_all(sql, (symbol, -days))
 
 
+class FinancialResultsModel:
+    """Model for financial_results table — structured quarterly/annual P&L, balance sheet, cash flow."""
+
+    # SQL Server DDL for the table (created lazily on first upsert if missing)
+    _CREATE_SQL = """
+    IF NOT EXISTS (
+        SELECT 1 FROM INFORMATION_SCHEMA.TABLES
+        WHERE TABLE_TYPE='BASE TABLE' AND TABLE_NAME='financial_results'
+    )
+    BEGIN
+        CREATE TABLE financial_results (
+            id                       INT PRIMARY KEY IDENTITY(1,1),
+            symbol                   NVARCHAR(20) NOT NULL,
+            bse_code                 INT,
+            nse_symbol               NVARCHAR(20),
+            msei_symbol              NVARCHAR(20),
+            isin                     NVARCHAR(20),
+            -- Classification
+            type_of_company          NVARCHAR(50),        -- Main Board / SME Emerge / SME ITP
+            class_of_security        NVARCHAR(50),        -- Equity / Preference
+            presentation_currency    NVARCHAR(10),        -- INR / USD / etc.
+            -- Period
+            period_end               DATE NOT NULL,
+            period_start             DATE,
+            fiscal_year              INT,
+            quarter                  NVARCHAR(10),        -- Q1 / Q2 / Q3 / Q4
+            reporting_type           NVARCHAR(50),        -- Quarterly / Half Yearly / Annual
+            reporting_quarter        NVARCHAR(50),        -- Fourth quarter / etc.
+            reporting_unit           NVARCHAR(30),        -- crores / lakhs / etc. (from filing)
+            -- Audit & governance
+            audit_opinion            NVARCHAR(200),       -- full declaration text from filing
+            -- Segment info
+            segment_reporting        NVARCHAR(50),        -- Single segment / Multiple segment
+            segment_description      NVARCHAR(200),       -- e.g. COMMERCIAL VEHICLE
+            -- Cash flow
+            cash_flow_type           NVARCHAR(50),        -- cash flow indirect / direct
+            is_audited               BIT DEFAULT 0,
+            is_standalone            BIT DEFAULT 1,
+            board_meeting_date       DATE,
+            -- P&L (quarterly / 3-month period)
+            revenue_operations       DECIMAL(15,2),
+            other_income             DECIMAL(15,2),
+            total_income             DECIMAL(15,2),
+            materials_cost           DECIMAL(15,2),
+            purchases_stock          DECIMAL(15,2),
+            inventory_change         DECIMAL(15,2),
+            employee_cost            DECIMAL(15,2),
+            finance_costs            DECIMAL(15,2),
+            depreciation             DECIMAL(15,2),
+            other_expenses           DECIMAL(15,2),
+            total_expenses           DECIMAL(15,2),
+            profit_before_exceptional DECIMAL(15,2),
+            exceptional_items        DECIMAL(15,2),
+            profit_before_tax        DECIMAL(15,2),
+            current_tax              DECIMAL(15,2),
+            deferred_tax             DECIMAL(15,2),
+            total_tax                DECIMAL(15,2),
+            net_profit               DECIMAL(15,2),
+            other_comprehensive_income DECIMAL(15,2),
+            total_comprehensive_income DECIMAL(15,2),
+            -- EPS
+            eps_basic                DECIMAL(10,2),
+            eps_diluted              DECIMAL(10,2),
+            eps_basic_annual         DECIMAL(10,2),
+            -- Equity
+            equity_share_capital     DECIMAL(15,2),
+            face_value               DECIMAL(10,2),
+            reserves                 DECIMAL(15,2),
+            -- YTD / Annual P&L
+            revenue_ytd              DECIMAL(15,2),
+            net_profit_ytd           DECIMAL(15,2),
+            profit_before_tax_ytd    DECIMAL(15,2),
+            total_income_ytd         DECIMAL(15,2),
+            other_income_ytd         DECIMAL(15,2),
+            materials_cost_ytd       DECIMAL(15,2),
+            employee_cost_ytd        DECIMAL(15,2),
+            finance_costs_ytd        DECIMAL(15,2),
+            depreciation_ytd         DECIMAL(15,2),
+            total_expenses_ytd       DECIMAL(15,2),
+            -- Balance Sheet
+            ppe                      DECIMAL(15,2),
+            non_current_assets       DECIMAL(15,2),
+            inventories              DECIMAL(15,2),
+            trade_receivables        DECIMAL(15,2),
+            cash_equivalents         DECIMAL(15,2),
+            current_assets           DECIMAL(15,2),
+            total_assets             DECIMAL(15,2),
+            other_equity             DECIMAL(15,2),
+            total_equity             DECIMAL(15,2),
+            borrowings_non_current   DECIMAL(15,2),
+            non_current_liabilities  DECIMAL(15,2),
+            borrowings_current       DECIMAL(15,2),
+            current_liabilities      DECIMAL(15,2),
+            total_liabilities        DECIMAL(15,2),
+            total_borrowings         DECIMAL(15,2),
+            -- Balance Sheet (additional line items)
+            goodwill_intangibles     DECIMAL(15,2),       -- goodwill + intangibles
+            cwip                     DECIMAL(15,2),       -- capital work in progress
+            investments_nc           DECIMAL(15,2),       -- non-current investments
+            loans_nc                 DECIMAL(15,2),       -- non-current loans
+            deferred_tax_assets      DECIMAL(15,2),
+            other_nc_assets          DECIMAL(15,2),
+            investments_current      DECIMAL(15,2),
+            loans_current            DECIMAL(15,2),
+            other_current_assets     DECIMAL(15,2),
+            minority_interest        DECIMAL(15,2),       -- non-controlling interest
+            trade_payables           DECIMAL(15,2),
+            other_current_liab       DECIMAL(15,2),
+            provisions_current       DECIMAL(15,2),
+            provisions_nc            DECIMAL(15,2),
+            lease_liabilities        DECIMAL(15,2),
+            -- Cash Flow
+            operating_cashflow       DECIMAL(15,2),
+            investing_cashflow       DECIMAL(15,2),
+            financing_cashflow       DECIMAL(15,2),
+            net_cash_change          DECIMAL(15,2),
+            opening_cash             DECIMAL(15,2),
+            closing_cash             DECIMAL(15,2),
+            capex                    DECIMAL(15,2),
+            -- Period metadata (for annualisation)
+            period_months            INT,                  -- duration of reporting period in months
+            annualization_factor     DECIMAL(6,4),         -- 12 / period_months
+            -- Derived ratios
+            operating_margin         DECIMAL(7,2),
+            net_margin               DECIMAL(7,2),
+            debt_to_equity           DECIMAL(10,3),
+            ebitda                   DECIMAL(15,2),
+            ebitda_margin            DECIMAL(7,2),
+            current_ratio            DECIMAL(8,3),
+            quick_ratio              DECIMAL(8,3),
+            interest_coverage        DECIMAL(10,2),
+            working_capital          DECIMAL(15,2),
+            asset_turnover           DECIMAL(8,3),
+            free_cash_flow           DECIMAL(15,2),
+            roe                      DECIMAL(7,2),
+            -- Source
+            source_url               NVARCHAR(500),
+            -- Metadata
+            fetch_timestamp          DATETIME2 DEFAULT SYSDATETIME(),
+            created_at               DATETIME2 DEFAULT SYSDATETIME(),
+            updated_at               DATETIME2 DEFAULT SYSDATETIME(),
+            CONSTRAINT uq_fin_results UNIQUE (symbol, period_end, is_standalone),
+            CONSTRAINT fk_fin_results_symbol FOREIGN KEY (symbol) REFERENCES company_master(symbol)
+        );
+        CREATE INDEX idx_fin_results_symbol ON financial_results(symbol);
+        CREATE INDEX idx_fin_results_period  ON financial_results(symbol, period_end DESC);
+    END
+    """
+
+    # Columns we persist (all optional; only non-None values are written)
+    _COLUMNS = [
+        'bse_code', 'nse_symbol', 'msei_symbol', 'isin',
+        'type_of_company', 'class_of_security', 'presentation_currency',
+        'period_start', 'fiscal_year', 'quarter',
+        'reporting_type', 'reporting_quarter', 'reporting_unit',
+        'audit_opinion', 'segment_reporting', 'segment_description', 'cash_flow_type',
+        'is_audited', 'is_standalone', 'board_meeting_date',
+        'revenue_operations', 'other_income', 'total_income',
+        'materials_cost', 'purchases_stock', 'inventory_change',
+        'employee_cost', 'finance_costs', 'depreciation', 'other_expenses',
+        'total_expenses', 'profit_before_exceptional', 'exceptional_items',
+        'profit_before_tax', 'current_tax', 'deferred_tax', 'total_tax',
+        'net_profit', 'other_comprehensive_income', 'total_comprehensive_income',
+        'eps_basic', 'eps_diluted', 'eps_basic_annual',
+        'equity_share_capital', 'face_value', 'reserves',
+        'revenue_ytd', 'net_profit_ytd', 'profit_before_tax_ytd',
+        'ppe', 'non_current_assets', 'inventories', 'trade_receivables',
+        'cash_equivalents', 'current_assets', 'total_assets',
+        'other_equity', 'total_equity',
+        'borrowings_non_current', 'non_current_liabilities',
+        'borrowings_current', 'current_liabilities', 'total_liabilities',
+        'total_borrowings',
+        'operating_cashflow', 'investing_cashflow', 'financing_cashflow',
+        'net_cash_change', 'opening_cash', 'closing_cash', 'capex',
+        'operating_margin', 'net_margin', 'debt_to_equity',
+        'ebitda', 'ebitda_margin', 'current_ratio', 'quick_ratio',
+        'interest_coverage', 'working_capital', 'asset_turnover',
+        'free_cash_flow', 'roe',
+        'period_months', 'annualization_factor',
+        'total_income_ytd', 'other_income_ytd', 'materials_cost_ytd',
+        'employee_cost_ytd', 'finance_costs_ytd', 'depreciation_ytd',
+        'total_expenses_ytd',
+        'goodwill_intangibles', 'cwip', 'investments_nc', 'loans_nc',
+        'deferred_tax_assets', 'other_nc_assets', 'investments_current',
+        'loans_current', 'other_current_assets', 'minority_interest',
+        'trade_payables', 'other_current_liab', 'provisions_current',
+        'provisions_nc', 'lease_liabilities',
+        'source_url',
+    ]
+
+    def __init__(self, db: SQLServerConnection):
+        self.db = db
+        self._table_ensured = False
+
+    # Columns added after initial schema creation — each entry is (name, DDL_fragment).
+    # _ensure_table() will add them via ALTER TABLE if they don't yet exist.
+    _MIGRATION_COLUMNS = [
+        ('msei_symbol',           'NVARCHAR(20)'),
+        ('isin',                  'NVARCHAR(20)'),
+        ('type_of_company',       'NVARCHAR(50)'),
+        ('class_of_security',     'NVARCHAR(50)'),
+        ('presentation_currency', 'NVARCHAR(10)'),
+        ('audit_opinion',         'NVARCHAR(200)'),
+        ('segment_reporting',     'NVARCHAR(50)'),
+        ('segment_description',   'NVARCHAR(200)'),
+        ('cash_flow_type',        'NVARCHAR(50)'),
+        # YTD extras
+        ('total_income_ytd',      'DECIMAL(15,2)'),
+        ('other_income_ytd',      'DECIMAL(15,2)'),
+        ('materials_cost_ytd',    'DECIMAL(15,2)'),
+        ('employee_cost_ytd',     'DECIMAL(15,2)'),
+        ('finance_costs_ytd',     'DECIMAL(15,2)'),
+        ('depreciation_ytd',      'DECIMAL(15,2)'),
+        ('total_expenses_ytd',    'DECIMAL(15,2)'),
+        # Balance sheet extras
+        ('goodwill_intangibles',  'DECIMAL(15,2)'),
+        ('cwip',                  'DECIMAL(15,2)'),
+        ('investments_nc',        'DECIMAL(15,2)'),
+        ('loans_nc',              'DECIMAL(15,2)'),
+        ('deferred_tax_assets',   'DECIMAL(15,2)'),
+        ('other_nc_assets',       'DECIMAL(15,2)'),
+        ('investments_current',   'DECIMAL(15,2)'),
+        ('loans_current',         'DECIMAL(15,2)'),
+        ('other_current_assets',  'DECIMAL(15,2)'),
+        ('minority_interest',     'DECIMAL(15,2)'),
+        ('trade_payables',        'DECIMAL(15,2)'),
+        ('other_current_liab',    'DECIMAL(15,2)'),
+        ('provisions_current',    'DECIMAL(15,2)'),
+        ('provisions_nc',         'DECIMAL(15,2)'),
+        ('lease_liabilities',     'DECIMAL(15,2)'),
+        # Cash flow extras
+        ('opening_cash',          'DECIMAL(15,2)'),
+        ('closing_cash',          'DECIMAL(15,2)'),
+        ('capex',                 'DECIMAL(15,2)'),
+        # Period metadata
+        ('period_months',         'INT'),
+        ('annualization_factor',  'DECIMAL(6,4)'),
+        # Extended derived ratios
+        ('ebitda',                'DECIMAL(15,2)'),
+        ('ebitda_margin',         'DECIMAL(7,2)'),
+        ('current_ratio',         'DECIMAL(8,3)'),
+        ('quick_ratio',           'DECIMAL(8,3)'),
+        ('interest_coverage',     'DECIMAL(10,2)'),
+        ('working_capital',       'DECIMAL(15,2)'),
+        ('asset_turnover',        'DECIMAL(8,3)'),
+        ('free_cash_flow',        'DECIMAL(15,2)'),
+        ('roe',                   'DECIMAL(7,2)'),
+    ]
+
+    def _ensure_table(self):
+        if self._table_ensured:
+            return
+        try:
+            self.db.execute(self._CREATE_SQL)
+            self.db.commit()
+        except Exception as e:
+            logger.error("Failed to ensure financial_results table: %s", e)
+            self.db.rollback()
+        # Add any new columns that didn't exist when the table was first created
+        for col_name, col_ddl in self._MIGRATION_COLUMNS:
+            try:
+                exists = self.db.fetch_one(
+                    "SELECT 1 FROM INFORMATION_SCHEMA.COLUMNS "
+                    "WHERE TABLE_NAME='financial_results' AND COLUMN_NAME=?",
+                    (col_name,),
+                )
+                if not exists:
+                    self.db.execute(
+                        f"ALTER TABLE financial_results ADD {col_name} {col_ddl}"
+                    )
+                    self.db.commit()
+                    logger.info("Migrated financial_results: added column %s %s", col_name, col_ddl)
+            except Exception as e:
+                logger.error("Migration failed for column %s: %s", col_name, e)
+                self.db.rollback()
+        self._table_ensured = True
+
+    def upsert(self, symbol: str, data: Dict) -> bool:
+        """
+        Insert or update a quarterly financial result row.
+        Uses (symbol, period_end, is_standalone) as the natural key.
+        Always upgrades unaudited → audited when new data has is_audited=1.
+
+        Returns True on success.
+        """
+        period_end = data.get('period_end')
+        if not period_end or not symbol:
+            logger.warning("FinancialResultsModel.upsert: missing symbol or period_end")
+            return False
+
+        self._ensure_table()
+        is_standalone = data.get('is_standalone', 1)
+
+        try:
+            # Check for existing row
+            existing = self.db.fetch_one(
+                "SELECT id, is_audited FROM financial_results "
+                "WHERE symbol=? AND period_end=? AND is_standalone=?",
+                (symbol, period_end, is_standalone),
+            )
+
+            if existing:
+                # Skip if we already have audited and incoming is unaudited
+                if existing.get('is_audited') and not data.get('is_audited'):
+                    logger.debug("FinancialResultsModel: skipping unaudited update for %s %s", symbol, period_end)
+                    return True
+
+                # Build UPDATE
+                update_parts = []
+                update_vals = []
+                for col in self._COLUMNS:
+                    if col in data and data[col] is not None:
+                        update_parts.append(f"{col}=?")
+                        update_vals.append(data[col])
+                update_parts.append("updated_at=SYSDATETIME()")
+                update_vals += [symbol, period_end, is_standalone]
+                sql = (f"UPDATE financial_results SET {', '.join(update_parts)} "
+                       f"WHERE symbol=? AND period_end=? AND is_standalone=?")
+                self.db.execute(sql, tuple(update_vals))
+            else:
+                # Build INSERT
+                cols = ['symbol', 'period_end', 'is_standalone']
+                vals = [symbol, period_end, is_standalone]
+                for col in self._COLUMNS:
+                    if col in data and data[col] is not None:
+                        cols.append(col)
+                        vals.append(data[col])
+                ph = ','.join(['?'] * len(cols))
+                sql = f"INSERT INTO financial_results ({','.join(cols)}) VALUES ({ph})"
+                self.db.execute(sql, tuple(vals))
+
+            self.db.commit()
+            logger.info("FinancialResultsModel: upserted %s %s (audited=%s)",
+                        symbol, period_end, data.get('is_audited', 0))
+            return True
+        except Exception as e:
+            logger.error("FinancialResultsModel.upsert failed for %s: %s", symbol, e)
+            self.db.rollback()
+            return False
+
+    def get_latest(self, symbol: str, standalone_only: bool = True) -> Optional[Dict]:
+        """Return most-recent financial result row for a symbol."""
+        self._ensure_table()
+        sa_filter = "AND is_standalone=1" if standalone_only else ""
+        sql = f"""
+        SELECT TOP 1 * FROM financial_results
+        WHERE symbol=? {sa_filter}
+        ORDER BY period_end DESC
+        """
+        try:
+            return self.db.fetch_one(sql, (symbol,))
+        except Exception as e:
+            logger.debug("FinancialResultsModel.get_latest failed: %s", e)
+            return None
+
+    def get_last_n(self, symbol: str, n: int = 4, standalone_only: bool = True) -> List[Dict]:
+        """Return last N quarterly results (for trend analysis)."""
+        self._ensure_table()
+        sa_filter = "AND is_standalone=1" if standalone_only else ""
+        sql = f"""
+        SELECT TOP {n} * FROM financial_results
+        WHERE symbol=? {sa_filter}
+        ORDER BY period_end DESC
+        """
+        try:
+            return self.db.fetch_all(sql, (symbol,))
+        except Exception as e:
+            logger.debug("FinancialResultsModel.get_last_n failed: %s", e)
+            return []
+
+
 class DatabaseInitializer:
     """Database initialization and setup"""
 
@@ -588,7 +1018,8 @@ class DatabaseInitializer:
         self.db = db
 
     def initialize(self):
-        """Initialize database (creates tables if needed)"""
+        """Initialize database (creates tables if needed).
+        Also ensures optional extension tables (e.g. financial_results) exist."""
         try:
             logger.info("Initializing SQL Server database...")
             
@@ -604,6 +1035,10 @@ class DatabaseInitializer:
             if table_count == 0:
                 logger.warning("No tables found. Please run setup_sqlserver.ps1 first to create database and tables.")
                 raise RuntimeError("Database tables not found. Run setup_sqlserver.ps1 to initialize.")
+
+            # Ensure financial_results extension table exists (idempotent)
+            fin_model = FinancialResultsModel(self.db)
+            fin_model._ensure_table()
             
             logger.info(f"Database initialized successfully with {table_count} tables")
             return True
