@@ -232,10 +232,10 @@ class SignalScorer:
         Calculate financial metrics score (0-100).
 
         Priority order for data:
-          1. Financial figures in recent snapshots (revenue_crores, profit_crores …)
-             populated when an IFIndAs filing was processed.
-          2. financial_results table — most recent quarterly result (persistent,
-             beyond the 7-day snapshot TTL).
+          1. financial_results table — most recent standalone quarterly result.
+             This is the authoritative structured source parsed from IFIndAs XML.
+          2. Raw snapshot fields (revenue_crores, profit_crores …) — fallback
+             when financial_results has no row for this symbol.
         """
         if not snapshots:
             return 0
@@ -244,25 +244,24 @@ class SignalScorer:
         score = 0
 
         # ── Resolve financial data ───────────────────────────────────────────
-        # Prefer snapshot data; fall back to financial_results table if empty.
-        revenue_cr = float(latest.get("revenue_crores") or 0)
-        profit_cr  = float(latest.get("profit_crores") or 0)
-        op_margin  = float(latest.get("operating_margin") or 0)
-        d2e        = float(latest.get("debt_to_equity") or 0)
-
-        # Try to get from DB if snapshot has no financial data
+        # Primary: financial_results table (latest standalone quarter).
         fin_db: Optional[Dict] = None
-        if not revenue_cr and not profit_cr:
-            try:
-                fin_db = self.fin_results_model.get_latest(symbol or '') if symbol else None
-            except Exception:
-                fin_db = None
+        try:
+            fin_db = self.fin_results_model.get_latest(symbol or '') if symbol else None
+        except Exception:
+            fin_db = None
 
         if fin_db:
             revenue_cr = float(fin_db.get("revenue_operations") or 0)
             profit_cr  = float(fin_db.get("net_profit") or 0)
             op_margin  = float(fin_db.get("operating_margin") or 0)
             d2e        = float(fin_db.get("debt_to_equity") or 0)
+        else:
+            # Fallback: snapshot fields (when financial_results has no row for symbol)
+            revenue_cr = float(latest.get("revenue_crores") or 0)
+            profit_cr  = float(latest.get("profit_crores") or 0)
+            op_margin  = float(latest.get("operating_margin") or 0)
+            d2e        = float(latest.get("debt_to_equity") or 0)
 
         # ── QoQ growth from financial_results table ──────────────────────────
         # If we have at least 2 quarters in the table, compute real QoQ growth.
@@ -280,7 +279,8 @@ class SignalScorer:
                     qoq_revenue_growth = self._calculate_growth(cur_rev, prev_rev)
                 if cur_pft and prev_pft:
                     qoq_profit_growth  = self._calculate_growth(cur_pft, prev_pft)
-                # Override snapshot-derived values if DB table is more up-to-date
+                # Populate from history if primary resolution yielded 0s
+                # (e.g. financial_results row has net_profit=0 due to a loss quarter)
                 if not revenue_cr:
                     revenue_cr = float(history[0].get("revenue_operations") or 0)
                 if not profit_cr:
@@ -967,10 +967,30 @@ class SignalScorer:
             reasons["insider_trades"] = insider_trades
 
             # ── Financial ────────────────────────────────────────────────────
-            profit_cr = float(latest.get("profit_crores") or 0)
-            revenue_cr = float(latest.get("revenue_crores") or 0)
-            margin = float(latest.get("operating_margin") or 0)
-            dte = float(latest.get("debt_to_equity") or 0)
+            # Primary source: financial_results table (structured quarterly XML data).
+            # This is always more reliable than snapshot fields which are auxiliary
+            # and often empty. Snapshots are only used as fallback when the DB table
+            # has no entry for the symbol.
+            profit_cr  = 0.0
+            revenue_cr = 0.0
+            margin     = 0.0
+            dte        = 0.0
+            try:
+                if symbol:
+                    fin_db_row = self.fin_results_model.get_latest(symbol)
+                    if fin_db_row:
+                        profit_cr  = float(fin_db_row.get("net_profit") or 0)
+                        revenue_cr = float(fin_db_row.get("revenue_operations") or 0)
+                        margin     = float(fin_db_row.get("operating_margin") or 0)
+                        dte        = float(fin_db_row.get("debt_to_equity") or 0)
+            except Exception:
+                pass
+            # Fallback: snapshot fields (when financial_results has no row for this symbol)
+            if not profit_cr and not revenue_cr:
+                profit_cr  = float(latest.get("profit_crores") or 0)
+                revenue_cr = float(latest.get("revenue_crores") or 0)
+                margin     = margin or float(latest.get("operating_margin") or 0)
+                dte        = dte or float(latest.get("debt_to_equity") or 0)
 
             fin_parts = []
             if profit_cr != 0:
@@ -981,7 +1001,28 @@ class SignalScorer:
                 fin_parts.append(f"Operating margin {margin:.1f}%")
             if dte > 0:
                 fin_parts.append(f"Debt/Equity ratio {dte:.2f}")
-            if len(snapshots) >= 3:
+            # ── Growth: prefer financial_results QoQ, fall back to snapshot trend ──
+            fin_growth_added = False
+            try:
+                history = self.fin_results_model.get_last_n(symbol, n=5) if symbol else []
+                if len(history) >= 2:
+                    cur_pft  = float(history[0].get("net_profit") or 0)
+                    prev_pft = float(history[1].get("net_profit") or 0)
+                    cur_rev  = float(history[0].get("revenue_operations") or 0)
+                    prev_rev = float(history[1].get("revenue_operations") or 0)
+                    if cur_pft and prev_pft:
+                        g = ((cur_pft - prev_pft) / abs(prev_pft)) * 100
+                        arrow = "\u25b2" if g >= 0 else "\u25bc"
+                        fin_parts.append(f"Profit {arrow}{abs(g):.0f}% QoQ")
+                        fin_growth_added = True
+                    if cur_rev and prev_rev:
+                        g = ((cur_rev - prev_rev) / abs(prev_rev)) * 100
+                        arrow = "\u25b2" if g >= 0 else "\u25bc"
+                        fin_parts.append(f"Revenue {arrow}{abs(g):.0f}% QoQ")
+                        fin_growth_added = True
+            except Exception:
+                pass
+            if not fin_growth_added and len(snapshots) >= 3:
                 prev_profit = float(snapshots[-1].get("profit_crores") or 0)
                 if profit_cr != 0 and prev_profit != 0:
                     growth = ((profit_cr - prev_profit) / abs(prev_profit)) * 100

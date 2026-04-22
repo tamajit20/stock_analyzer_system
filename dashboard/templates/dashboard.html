@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Stock Analyzer - Dashboard</title>
     <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='6' fill='%231e40af'/><polyline points='4,24 10,14 16,18 22,8 28,12' fill='none' stroke='white' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'/></svg>">
-    <link rel="stylesheet" href="{{ url_for('static',filename='style.css') }}?v=17">
+    <link rel="stylesheet" href="{{ url_for('static',filename='style.css') }}?v=18">
 </head>
 <body>
     <!-- Toast Notification Container -->
@@ -79,6 +79,8 @@
                 <button class="tab-btn active" data-tab="entries">RSS Entries</button>
                 <button class="tab-btn" data-tab="companies">Companies</button>
                 <button class="tab-btn" data-tab="top-stocks">Top Stocks</button>
+                <button class="tab-btn" data-tab="recent-movers">Recent Movers</button>
+                <button class="tab-btn active-signals-tab" data-tab="active-signals">&#x26A1; Active Signals</button>
                 <button class="tab-btn" data-tab="signal-scores">Signal Scores</button>
                 <button class="tab-btn" data-tab="actions">Actions</button>
                 <button class="tab-btn" data-tab="files">Files</button>
@@ -235,6 +237,113 @@
                             <button id="topStocksNextBtn" class="pagination-btn">Next &gt;</button>
                         </div>
                     </div>
+                </div>
+            </section>
+
+            <!-- Recent Movers Tab -->
+            <section class="card tab-pane" id="tab-recent-movers">
+                <h2>Recent Movers <small style="font-weight:normal;color:#6b7280;font-size:0.6em">(ranked by filing value in the selected window, click to see filings)</small></h2>
+                <div class="table-search-bar">
+                    <input type="text" id="recentMoversSearch" class="table-search-input" placeholder="Search symbol or company name..." autocomplete="off">
+                    <button class="table-search-clear" id="recentMoversSearchClear" title="Clear">&#10005;</button>
+                    <span style="margin-left:12px;display:inline-flex;align-items:center;gap:5px;white-space:nowrap;">
+                        Last <input type="number" id="recentMoversDaysInput" min="1" max="365" value="7"
+                            style="width:58px;padding:4px 6px;border:1px solid #d1d5db;border-radius:4px;font-size:0.85em;">
+                        days
+                    </span>
+                    <button class="tab-refresh-btn" title="Refresh">&#8635; Refresh</button>
+                </div>
+                <div class="table-wrapper">
+                    <div class="table-container">
+                        <table class="data-table" id="recentMoversTable">
+                            <thead>
+                                <tr>
+                                    <th style="width:30px"></th>
+                                    <th style="width:40px">#</th>
+                                    <th style="width:100px">Symbol</th>
+                                    <th>Company</th>
+                                    <th style="width:120px">Rating</th>
+                                    <th style="width:90px">Filings</th>
+                                    <th style="width:80px">Source</th>
+                                    <th style="width:110px">Top Signal</th>
+                                    <th style="width:80px">Activity</th>
+                                </tr>
+                            </thead>
+                            <tbody id="recentMoversTableBody">
+                                <tr><td colspan="9" class="loading">Loading...</td></tr>
+                            </tbody>
+                        </table>
+                    </div>
+                    <div class="pagination-controls" id="recentMoversPagination">
+                        <div class="pagination-info">
+                            <label>Per page:
+                                <select id="recentMoversPerPage" class="page-size-select">
+                                    <option value="10">10</option>
+                                    <option value="25">25</option>
+                                    <option value="50" selected>50</option>
+                                    <option value="100">100</option>
+                                    <option value="250">250</option>
+                                </select>
+                            </label>
+                            <span id="recentMoversPageInfo" style="margin-left: 20px;">Page 1 of 1</span>
+                        </div>
+                        <div class="pagination-buttons">
+                            <button id="recentMoversPrevBtn" class="pagination-btn">&lt; Previous</button>
+                            <span id="recentMoversPageNumbers" class="page-numbers"></span>
+                            <button id="recentMoversNextBtn" class="pagination-btn">Next &gt;</button>
+                        </div>
+                    </div>
+                </div>
+            </section>
+
+            <!-- Active Signals Tab -->
+            <section class="card tab-pane" id="tab-active-signals">
+                <h2>Active Signals
+                    <small style="font-weight:normal;color:#6b7280;font-size:0.6em">
+                        (nightly scores from signal_history &mdash; last run at 2:30 AM)
+                    </small>
+                    <button class="tab-refresh-btn" title="Refresh" style="float:right;margin-top:-2px">&#8635; Refresh</button>
+                </h2>
+
+                <!-- Summary strip -->
+                <div id="activeSignalsSummary" class="active-signals-summary"></div>
+
+                <!-- BUY signals section -->
+                <div class="as-section-header">
+                    <span class="as-section-icon">&#x1F7E2;</span> BUY &amp; STRONG BUY Signals
+                    <span id="asBuyCount" class="as-count-badge">0</span>
+                </div>
+                <div id="asBuyCards" class="as-cards-grid">
+                    <div class="as-empty">No BUY signals today. Scores are computed nightly at 2:30 AM.</div>
+                </div>
+
+                <!-- HOLD signals section -->
+                <div class="as-section-header" style="margin-top:24px">
+                    <span class="as-section-icon">&#x1F7E1;</span> HOLD Signals
+                    <span id="asHoldCount" class="as-count-badge">0</span>
+                </div>
+                <div id="asHoldCards" class="as-cards-grid">
+                    <div class="as-empty">No HOLD signals today.</div>
+                </div>
+
+                <!-- WATCH signals section -->
+                <div class="as-section-header" style="margin-top:24px">
+                    <span class="as-section-icon">&#x1F7E0;</span> WATCH Signals
+                    <span id="asWatchCount" class="as-count-badge">0</span>
+                    <span style="font-size:0.78em;color:#9ca3af;font-weight:400;margin-left:8px">(top 20 shown)</span>
+                </div>
+                <div id="asWatchCards" class="as-cards-grid">
+                    <div class="as-empty">No WATCH signals today.</div>
+                </div>
+
+                <!-- EXIT candidates section -->
+                <div class="as-section-header" style="margin-top:24px;border-color:#fca5a5">
+                    <span class="as-section-icon">&#x1F534;</span> Consider Exit
+                    <span id="asExitCount" class="as-count-badge" style="background:#fee2e2;color:#b91c1c">0</span>
+                    <span style="font-size:0.78em;color:#9ca3af;font-weight:400;margin-left:8px">(score dropped &ge;15 pts from 30-day peak)</span>
+                </div>
+                <div id="asExitCards" class="as-cards-grid">
+                    <div class="as-empty">No exit signals detected.</div>
                 </div>
             </section>
 

@@ -13,7 +13,7 @@ from typing import Dict, Callable
 _IST = timezone(timedelta(hours=5, minutes=30))
 def _now_ist(): return datetime.now(_IST).replace(tzinfo=None)
 
-from config import SCHEDULER_CONFIG, DATA_RETENTION_POLICY
+from config import SCHEDULER_CONFIG, DATA_RETENTION_POLICY, SIGNAL_THRESHOLDS
 from database.models import (
     DatabaseConnection,
     FileManifestModel,
@@ -89,6 +89,14 @@ class BackgroundTaskScheduler:
             name="Daily Aggregation Pipeline",
         )
 
+        # Signal scoring - every 15 min, 24x7 (data arrives continuously)
+        self.scheduler.add_job(
+            self.run_signal_scoring_pipeline,
+            trigger=IntervalTrigger(minutes=15),
+            id="signal_scoring",
+            name="Signal Scoring (every 15 min)",
+        )
+
         # Weekly aggregation - Sunday at 2 AM
         self.scheduler.add_job(
             self.run_weekly_pipeline,
@@ -145,6 +153,142 @@ class BackgroundTaskScheduler:
         if self.scheduler.running:
             self.scheduler.shutdown()
             logger.info("Background scheduler stopped")
+
+    def run_signal_scoring_pipeline(self):
+        """Score every active symbol with the composite SignalScorer and persist to
+        signal_history.  Runs every 15 min 24x7 — data arrives continuously from NSE/BSE.
+
+        BUY / HOLD / WATCH / EXIT signals are derived from the score:
+          >= strong_signal (22) → STRONG_BUY
+          >= buy_signal    (18) → BUY
+          >= hold_signal   (12) → HOLD
+          >= watch_signal   (8) → WATCH
+          else                  → NEUTRAL
+        """
+        try:
+            from analysis.signal_scorer import SignalScorer
+            from database.models import SignalModel
+
+            logger.info("Starting signal scoring pipeline...")
+            scorer = SignalScorer(self.db)
+            signal_model = SignalModel(self.db)
+
+            # All symbols with activity AND a company_master record (FK required)
+            rows = self.db.fetch_all("""
+                SELECT DISTINCT s.symbol
+                FROM raw_5min_snapshots s
+                INNER JOIN company_master cm ON cm.symbol = s.symbol
+                UNION
+                SELECT DISTINCT a.symbol
+                FROM archive_daily a
+                INNER JOIN company_master cm ON cm.symbol = a.symbol
+                WHERE a.date >= DATEADD(DAY, -90, GETDATE())
+            """)
+            symbols = [r['symbol'] for r in rows if r.get('symbol')]
+            logger.info(f"Signal scoring: {len(symbols)} symbols to process")
+
+            stats = {"scored": 0, "skipped": 0, "errors": 0,
+                     "strong_buy": 0, "buy": 0, "hold": 0, "watch": 0, "neutral": 0}
+
+            for symbol in symbols:
+                try:
+                    score, breakdown = scorer.calculate_total_score(symbol)
+                    # Skip symbols with no data at all
+                    if score == 0 and not breakdown:
+                        stats["skipped"] += 1
+                        continue
+
+                    # Determine signal type and human-readable fields
+                    strong_thr = SIGNAL_THRESHOLDS.get("strong_signal", 85)
+                    buy_thr    = SIGNAL_THRESHOLDS.get("buy_signal", 75)
+                    hold_thr   = SIGNAL_THRESHOLDS.get("hold_signal", 50)
+                    watch_thr  = SIGNAL_THRESHOLDS.get("watch_signal", 30)
+
+                    if score >= strong_thr:
+                        signal_type = "STRONG_BUY"
+                        prediction  = "15-25% gain potential"
+                        timeline    = "7-21 days"
+                        stats["strong_buy"] += 1
+                    elif score >= buy_thr:
+                        signal_type = "BUY"
+                        prediction  = "5-15% gain potential"
+                        timeline    = "14-30 days"
+                        stats["buy"] += 1
+                    elif score >= hold_thr:
+                        signal_type = "HOLD"
+                        prediction  = "Hold position"
+                        timeline    = "30-90 days"
+                        stats["hold"] += 1
+                    elif score >= watch_thr:
+                        signal_type = "WATCH"
+                        prediction  = "Monitor for entry"
+                        timeline    = "Watch closely"
+                        stats["watch"] += 1
+                    else:
+                        signal_type = "NEUTRAL"
+                        prediction  = "No clear signal"
+                        timeline    = "N/A"
+                        stats["neutral"] += 1
+
+                    signal_model.upsert_daily_score(
+                        symbol=symbol,
+                        score=round(score, 2),
+                        signal_type=signal_type,
+                        breakdown=breakdown,
+                        prediction=prediction,
+                        timeline=timeline,
+                    )
+                    stats["scored"] += 1
+
+                except Exception as sym_err:
+                    logger.warning(f"Signal scoring failed for {symbol}: {sym_err}")
+                    stats["errors"] += 1
+
+            logger.info(f"Signal scoring pipeline complete: {stats}")
+
+            # ── Phase 3: EXIT notifications ──────────────────────────────
+            # Detect symbols whose score dropped ≥8 pts from their 30-day peak
+            # and create a notification in notification_history so it appears
+            # in the dashboard Alerts tab.  Deduplication: skip if same title
+            # already inserted within the last 15 minutes (one scoring cycle).
+            try:
+                exit_candidates = signal_model.get_exit_candidates(
+                    score_drop_threshold=8.0, days=30
+                )
+                exit_alerts_sent = 0
+                for ex in exit_candidates:
+                    sym   = ex['symbol']
+                    drop  = round(float(ex.get('score_drop')    or 0), 1)
+                    peak  = round(float(ex.get('peak_score')    or 0), 1)
+                    curr  = round(float(ex.get('current_score') or 0), 1)
+                    title = f"EXIT SIGNAL: {sym}"
+                    msg   = (f"Score dropped {drop} pts from 30-day peak "
+                             f"({peak} → {curr}). Consider booking profits.")
+                    # Skip if this exact alert was already sent in the last 15 min
+                    dup = self.db.fetch_one(
+                        "SELECT COUNT(*) AS cnt FROM notification_history "
+                        "WHERE title = ? AND created_at >= DATEADD(MINUTE, -15, SYSDATETIME())",
+                        (title,)
+                    )
+                    if not dup or int(dup.get('cnt') or 0) == 0:
+                        self.db.execute(
+                            "INSERT INTO notification_history (title, message, notif_type) "
+                            "VALUES (?, ?, ?)",
+                            (title, msg, 'warning')
+                        )
+                        self.db.commit()
+                        exit_alerts_sent += 1
+
+                if exit_candidates:
+                    logger.info(
+                        f"Exit alerts: {exit_alerts_sent} new notifications "
+                        f"({len(exit_candidates)} candidates total)"
+                    )
+            except Exception as exit_err:
+                logger.warning(f"Exit notification step failed: {exit_err}")
+
+        except Exception as e:
+            logger.error(f"Signal scoring pipeline failed: {e}")
 
     def run_daily_pipeline(self):
         """Daily: aggregate yesterday's raw data, then enforce retention."""

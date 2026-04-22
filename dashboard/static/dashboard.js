@@ -2,14 +2,16 @@
 
 // Map from HTML data-tab value → JS table key used in updateTableData()
 const TAB_TO_TABLE = {
-    'entries':      'entries',
-    'companies':    'companies',
-    'top-stocks':   'topStocks',
-    'signal-scores':'signalScores',
-    'actions':      'actions',
-    'files':        'files',
-    'file-issues':  'fileIssues',
-    'alerts':       null,   // handled separately by updateAlerts()
+    'entries':        'entries',
+    'companies':      'companies',
+    'top-stocks':     'topStocks',
+    'recent-movers':  'recentMovers',
+    'active-signals': null,  // handled separately by loadActiveSignals()
+    'signal-scores':  'signalScores',
+    'actions':        'actions',
+    'files':          'files',
+    'file-issues':    'fileIssues',
+    'alerts':         null,  // handled separately by updateAlerts()
 };
 
 let activeTab = 'entries';  // matches the default active tab-btn in HTML
@@ -18,6 +20,7 @@ const API = {
     stats: '/api/stats',
     signals: '/api/signals',
     topStocks: '/api/top-stocks',
+    recentMovers: '/api/top-stocks',
     signalScores: '/api/signal-scores',
     entries: '/api/entries',
     companies: '/api/companies',
@@ -35,6 +38,7 @@ const paginationState = {
     entries: { page: 1, per_page: 50, total: 0, total_pages: 0 },
     companies: { page: 1, per_page: 50, total: 0, total_pages: 0 },
     topStocks: { page: 1, per_page: 50, total: 0, total_pages: 0 },
+    recentMovers: { page: 1, per_page: 50, total: 0, total_pages: 0 },
     signalScores: { page: 1, per_page: 50, total: 0, total_pages: 0 },
     files: { page: 1, per_page: 50, total: 0, total_pages: 0 },
     fileIssues: { page: 1, per_page: 50, total: 0, total_pages: 0 },
@@ -46,6 +50,7 @@ const searchState = {
     entries: '',
     companies: '',
     topStocks: '',
+    recentMovers: '',
     signalScores: '',
     files: '',
     fileIssues: '',
@@ -54,6 +59,9 @@ const searchState = {
 
 // Action feed state
 const actionFeedState = { days: 7, category: '' };
+
+// Recent Movers: user-selected days filter (default 7)
+let recentMoversDays = 7;
 
 // Pagination helpers
 function updatePaginationState(table, state) {
@@ -121,6 +129,18 @@ document.addEventListener('DOMContentLoaded', () => {
 
     // Search input event listeners
     setupSearchListeners();
+
+    // Recent Movers — days input
+    const rmDaysInput = document.getElementById('recentMoversDaysInput');
+    if (rmDaysInput) {
+        rmDaysInput.addEventListener('change', () => {
+            const val = parseInt(rmDaysInput.value, 10);
+            recentMoversDays = (val > 0) ? val : 7;
+            rmDaysInput.value = recentMoversDays;
+            paginationState.recentMovers.page = 1;
+            updateTableData('recentMovers');
+        });
+    }
 
     updateAll();
 
@@ -202,6 +222,7 @@ let searchDebounceTimers = {};
 // actions) get a longer delay so rapid typing doesn't fire many API calls.
 const SEARCH_DEBOUNCE_MS = {
     topStocks:    800,
+    recentMovers: 800,
     signalScores: 800,
     actions:      700,
     entries:      450,
@@ -214,6 +235,7 @@ const SEARCH_DEBOUNCE_MS = {
 // (Clear/empty always fires immediately.)
 const SEARCH_MIN_CHARS = {
     topStocks:    2,
+    recentMovers: 2,
     signalScores: 2,
     actions:      2,
     entries:      1,
@@ -223,7 +245,7 @@ const SEARCH_MIN_CHARS = {
 };
 
 function setupSearchListeners() {
-    const tables = ['entries', 'companies', 'topStocks', 'signalScores', 'files', 'fileIssues', 'actions'];
+    const tables = ['entries', 'companies', 'topStocks', 'recentMovers', 'signalScores', 'files', 'fileIssues', 'actions'];
     tables.forEach(tableKey => {
         const input = document.getElementById(`${tableKey}Search`);
         const clearBtn = document.getElementById(`${tableKey}SearchClear`);
@@ -273,7 +295,11 @@ async function updateTableData(table) {
             return;
         }
 
-        const url = `${API[table]}?page=${state.page}&per_page=${state.per_page}${searchParam}`;
+        let extraParams = '';
+        if (table === 'recentMovers') {
+            extraParams += `&days=${encodeURIComponent(recentMoversDays)}`;
+        }
+        const url = `${API[table]}?page=${state.page}&per_page=${state.per_page}${searchParam}${extraParams}`;
         const response = await fetch(url);
         let data = await response.json();
         
@@ -296,6 +322,8 @@ async function updateTableData(table) {
             updateCompaniesTable(data.data || []);
         } else if (table === 'topStocks') {
             updateTopStocksTable(data.data || []);
+        } else if (table === 'recentMovers') {
+            updateRecentMoversTable(data.data || []);
         } else if (table === 'signalScores') {
             updateSignalScoresTable(data.data || []);
         } else if (table === 'files') {
@@ -488,6 +516,122 @@ function updateTopStocksTable(stocks) {
         if (!stockEntriesCache[sym]) loadStockEntries(sym);
     }
 }
+
+// ─── Recent Movers tab ────────────────────────────────────────────────────────
+const expandedMovers = new Set();
+const moversData = {};
+
+function updateRecentMoversTable(stocks) {
+    const tbody = document.getElementById('recentMoversTableBody');
+    if (!stocks || stocks.length === 0) {
+        tbody.innerHTML = '<tr><td colspan="9" class="loading">No data for this period</td></tr>';
+        return;
+    }
+    stocks.forEach(s => { moversData[s.symbol] = s; stocksData[s.symbol] = s; });
+    tbody.innerHTML = stocks.map((s, i) => {
+        const detailId = 'rmvr-' + s.symbol;
+        const isOpen = expandedMovers.has(detailId);
+        const cached = stockEntriesCache[s.symbol];
+        return `
+        <tr class="entry-row expandable" onclick="toggleRecentMoverDetail('${escapeHtml(s.symbol)}')">
+            <td class="expand-icon">${isOpen ? '&#9660;' : '&#9654;'}</td>
+            <td>${i + 1}</td>
+            <td><span class="symbol-cell">${escapeHtml(s.symbol)}</span></td>
+            <td>${escapeHtml(s.name || '')}</td>
+            <td class="rating-cell">${ratingBadge(s.rating_score || 0, s.rating_label || 'N/A')}</td>
+            <td class="count-cell">${s.count} <small>(${s.high_value_count || 0} hi)</small></td>
+            <td>${sourceBadge(s.source)}</td>
+            <td>${escapeHtml(s.top_category || '-')}</td>
+            <td>${escapeHtml(s.activity_level || '-')}</td>
+        </tr>
+        <tr class="detail-row" id="rmvr-${escapeHtml(s.symbol)}" style="display:${isOpen ? 'table-row' : 'none'}">
+            <td colspan="9">
+                <div class="entry-detail stock-entries" id="rmvr-entries-${escapeHtml(s.symbol)}">
+                    ${isOpen && cached ? cached : '<div class="loading">Loading entries...</div>'}
+                </div>
+            </td>
+        </tr>`;
+    }).join('');
+    for (const key of expandedMovers) {
+        const sym = key.replace('rmvr-', '');
+        if (!stockEntriesCache[sym]) loadRecentMoverEntries(sym);
+    }
+}
+
+async function toggleRecentMoverDetail(symbol) {
+    const detailId = 'rmvr-' + symbol;
+    const row = document.getElementById(detailId);
+    if (!row) return;
+    const isOpen = expandedMovers.has(detailId);
+    if (isOpen) {
+        row.style.display = 'none';
+        expandedMovers.delete(detailId);
+    } else {
+        row.style.display = 'table-row';
+        expandedMovers.add(detailId);
+        await loadRecentMoverEntries(symbol);
+    }
+    const parentRow = row.previousElementSibling;
+    if (parentRow) {
+        const icon = parentRow.querySelector('.expand-icon');
+        if (icon) icon.innerHTML = expandedMovers.has(detailId) ? '&#9660;' : '&#9654;';
+    }
+}
+
+async function loadRecentMoverEntries(symbol) {
+    const container = document.getElementById('rmvr-entries-' + symbol);
+    if (!container) return;
+    if (stockEntriesCache[symbol]) {
+        container.innerHTML = stockEntriesCache[symbol];
+        return;
+    }
+    try {
+        const response = await fetch('/api/entries/' + encodeURIComponent(symbol));
+        const entries = await response.json();
+        if (!entries || entries.length === 0) {
+            const html = '<div class="loading">No entries found</div>';
+            container.innerHTML = html;
+            stockEntriesCache[symbol] = html;
+            return;
+        }
+        const s = moversData[symbol] || {};
+        const breakdown = s.category_breakdown || {};
+        const catPills = Object.entries(breakdown).map(([cat, cnt]) =>
+            `<span class="filing-badge filing-medium">${escapeHtml(cat)}: ${cnt}</span>`
+        ).join(' ');
+        const topScores = (s.top_scores || []).join(', ');
+        const breakdownHtml = s.rating_score != null ? `
+        <div class="rating-breakdown">
+            <div class="rb-title">Rating Breakdown for <b>${escapeHtml(symbol)}</b>: ${ratingBadge(s.rating_score, s.rating_label)}</div>
+            <div class="rb-formula">
+                <span class="rb-item">Weighted Avg: <b>${s.weighted_avg}</b></span>
+                <span class="rb-item">+ Diversity Bonus: <b>${s.diversity_bonus}</b></span>
+                <span class="rb-item">+ Volume Bonus: <b>${s.volume_bonus}</b></span>
+                ${s.financial_health_bonus != null && s.financial_health_bonus !== 0 ? `<span class="rb-item">+ Financial Health: <b style="color:${s.financial_health_bonus >= 0 ? '#4ade80' : '#f87171'}">${s.financial_health_bonus >= 0 ? '+' : ''}${s.financial_health_bonus}</b></span>` : ''}
+                <span class="rb-item">= Final: <b>${s.rating_score}</b></span>
+            </div>
+            <div class="rb-detail">Top scores: [${topScores}] &nbsp;|&nbsp; Categories: ${catPills}</div>
+        </div>` : '';
+        const html = breakdownHtml + `<table class="data-table sub-table">
+            <thead><tr>
+                <th>Category</th><th>Source</th><th>File</th><th>Title</th><th>Description</th><th>Link</th><th>Pub Date</th>
+            </tr></thead>
+            <tbody>${entries.map(e => `<tr>
+                <td>${filingBadge(e.filing_category, e.filing_score)}</td>
+                <td>${sourceBadge(e.source)}</td>
+                <td><small>${escapeHtml(e.source_file || '')}</small></td>
+                <td>${escapeHtml(e.title)}</td>
+                <td class="desc-cell" title="${escapeHtml(e.description)}">${escapeHtml(e.description)}</td>
+                <td>${e.link ? `<a href="${escapeHtml(e.link)}" target="_blank" rel="noopener noreferrer">View Filing</a>` : '-'}</td>
+                <td class="date-cell">${formatDate(e.pub_date || e.fetch_time)}</td>
+            </tr>`).join('')}</tbody></table>`;
+        container.innerHTML = html;
+        stockEntriesCache[symbol] = html;
+    } catch (error) {
+        container.innerHTML = '<div class="loading">Error loading entries</div>';
+    }
+}
+// ─────────────────────────────────────────────────────────────────────────────
 
 async function toggleStockDetail(symbol) {
     const detailId = 'stock-' + symbol;
@@ -899,6 +1043,124 @@ async function updateAlerts() {
     }
 }
 
+// ── Active Signals tab ───────────────────────────────────────────────────────
+async function loadActiveSignals() {
+    const buyEl   = document.getElementById('asBuyCards');
+    const holdEl  = document.getElementById('asHoldCards');
+    const watchEl = document.getElementById('asWatchCards');
+    const exitEl  = document.getElementById('asExitCards');
+    const summEl  = document.getElementById('activeSignalsSummary');
+    if (!buyEl) return;
+    buyEl.innerHTML = '<div class="as-loading">Loading signals...</div>';
+    holdEl.innerHTML = '';
+    watchEl.innerHTML = '';
+    exitEl.innerHTML = '';
+    try {
+        const resp = await fetch('/api/active-signals');
+        const data = await resp.json();
+        if (data.error) throw new Error(data.error);
+        renderActiveSignals(data);
+    } catch (e) {
+        buyEl.innerHTML = `<div class="as-empty">Error loading signals: ${escapeHtml(e.message)}</div>`;
+    }
+}
+
+function renderActiveSignals(data) {
+    const signals   = data.signals || [];
+    const exits     = data.exits   || [];
+    const typeCounts = data.type_counts || {};
+
+    // Summary strip
+    const summEl = document.getElementById('activeSignalsSummary');
+    if (summEl) {
+        const parts = [];
+        if (typeCounts.STRONG_BUY) parts.push(`<span class="as-sum-pill as-sum-strong">${typeCounts.STRONG_BUY} STRONG BUY</span>`);
+        if (typeCounts.BUY)        parts.push(`<span class="as-sum-pill as-sum-buy">${typeCounts.BUY} BUY</span>`);
+        if (typeCounts.HOLD)       parts.push(`<span class="as-sum-pill as-sum-hold">${typeCounts.HOLD} HOLD</span>`);
+        if (typeCounts.WATCH)      parts.push(`<span class="as-sum-pill as-sum-watch">${typeCounts.WATCH} WATCH</span>`);
+        if (typeCounts.NEUTRAL)    parts.push(`<span class="as-sum-pill as-sum-neutral">${typeCounts.NEUTRAL} Neutral</span>`);
+        if (exits.length)          parts.push(`<span class="as-sum-pill as-sum-exit">${exits.length} Exit Alert${exits.length!==1?'s':''}</span>`);
+        summEl.innerHTML = parts.length ? parts.join('') : '<span style="color:#9ca3af">No signals scored yet. Run will execute at 2:30 AM.</span>';
+    }
+
+    const buys   = signals.filter(s => s.signal_type === 'STRONG_BUY' || s.signal_type === 'BUY');
+    const holds  = signals.filter(s => s.signal_type === 'HOLD');
+    const watchs = signals.filter(s => s.signal_type === 'WATCH').slice(0, 20);
+
+    document.getElementById('asBuyCount').textContent  = buys.length;
+    document.getElementById('asHoldCount').textContent = holds.length;
+    document.getElementById('asWatchCount').textContent = (typeCounts.WATCH || 0);
+    document.getElementById('asExitCount').textContent = exits.length;
+
+    const buyEl   = document.getElementById('asBuyCards');
+    const holdEl  = document.getElementById('asHoldCards');
+    const watchEl = document.getElementById('asWatchCards');
+    const exitEl  = document.getElementById('asExitCards');
+
+    buyEl.innerHTML   = buys.length   ? buys.map(s => asSignalCard(s)).join('') : '<div class="as-empty">No BUY/STRONG BUY signals today.</div>';
+    holdEl.innerHTML  = holds.length  ? holds.map(s => asSignalCard(s)).join('') : '<div class="as-empty">No HOLD signals today.</div>';
+    watchEl.innerHTML = watchs.length ? watchs.map(s => asSignalCard(s)).join('') : '<div class="as-empty">No WATCH signals.</div>';
+    exitEl.innerHTML  = exits.length  ? exits.map(s => asExitCard(s)).join('') : '<div class="as-empty">No exit signals detected.</div>';
+}
+
+function asSignalCard(s) {
+    const typeCls = {
+        'STRONG_BUY': 'signal-buy-strong',
+        'BUY':        'signal-buy',
+        'HOLD':       'signal-hold',
+        'WATCH':      'signal-watch',
+        'NEUTRAL':    'signal-error',
+    }[s.signal_type] || 'signal-error';
+
+    const components = [
+        { label: 'INS', val: s.insider,    color: '#6366f1' },
+        { label: 'FIN', val: s.financial,  color: '#10b981' },
+        { label: 'FII', val: s.fii,        color: '#f59e0b' },
+        { label: 'GOV', val: s.governance, color: '#8b5cf6' },
+        { label: 'FIL', val: s.filing,     color: '#0ea5e9' },
+    ];
+    const barsHtml = components.map(c => {
+        const pct = Math.min(100, c.val).toFixed(0);
+        return `<div class="as-bar-row">
+            <span class="as-bar-label">${c.label}</span>
+            <div class="comp-bar-track"><div class="comp-bar-fill" style="width:${pct}%;background:${c.color}"></div></div>
+            <span class="as-bar-val">${c.val}</span>
+        </div>`;
+    }).join('');
+
+    const predHtml = s.prediction ? `<div class="as-prediction">${escapeHtml(s.prediction)}</div>` : '';
+    const tlHtml   = s.timeline   ? `<div class="as-timeline">${escapeHtml(s.timeline)}</div>` : '';
+    const scoreColor = s.score >= 22 ? '#059669' : s.score >= 18 ? '#10b981' : s.score >= 12 ? '#92400e' : '#374151';
+
+    return `<div class="as-card">
+        <div class="as-card-header">
+            <span class="as-symbol">${escapeHtml(s.symbol)}</span>
+            <span class="signal-type-badge ${typeCls}">${escapeHtml(s.signal_type.replace('_',' '))}</span>
+        </div>
+        <div class="as-score" style="color:${scoreColor}">${s.score.toFixed(1)} <span class="as-score-label">/ 100</span></div>
+        ${predHtml}${tlHtml}
+        <div class="as-bars">${barsHtml}</div>
+        <div class="as-card-footer">${escapeHtml(s.signal_time || '')}</div>
+    </div>`;
+}
+
+function asExitCard(s) {
+    return `<div class="as-card as-card-exit">
+        <div class="as-card-header">
+            <span class="as-symbol">${escapeHtml(s.symbol)}</span>
+            <span class="signal-type-badge signal-sell">EXIT SIGNAL</span>
+        </div>
+        <div class="as-score" style="color:#ef4444">${s.score.toFixed(1)} <span class="as-score-label">/ 100</span></div>
+        <div class="as-exit-detail">
+            30-day peak: <strong>${s.peak_score.toFixed(1)}</strong> &nbsp;&rarr;&nbsp;
+            dropped <strong style="color:#ef4444">${s.drop.toFixed(1)} pts</strong>
+        </div>
+        <div class="as-prediction">Consider booking profits or reviewing position</div>
+        <div class="as-card-footer">${escapeHtml(s.signal_time || '')}</div>
+    </div>`;
+}
+// ─────────────────────────────────────────────────────────────────────────────
+
 // Wire clear button for Alerts tab
 document.addEventListener('DOMContentLoaded', () => {
     const clearBtn = document.getElementById('clearNotifHistoryBtn');
@@ -939,7 +1201,17 @@ document.addEventListener('DOMContentLoaded', () => {
         if (btn.dataset.tab === 'actions') {
             btn.addEventListener('click', () => updateActionsTable());
         }
+        if (btn.dataset.tab === 'active-signals') {
+            btn.addEventListener('click', () => loadActiveSignals());
+        }
     });
+
+    // Refresh button inside Active Signals tab pane
+    const asSection = document.getElementById('tab-active-signals');
+    if (asSection) {
+        const asRefresh = asSection.querySelector('.tab-refresh-btn');
+        if (asRefresh) asRefresh.addEventListener('click', () => loadActiveSignals());
+    }
 });
 
 function escapeHtml(text) {

@@ -528,6 +528,108 @@ class SignalModel:
         """
         return self.db.fetch_all(sql, (-hours, min_score))
 
+    def upsert_daily_score(self, symbol: str, score: float, signal_type: str,
+                           breakdown: Dict, prediction: str = None, timeline: str = None) -> bool:
+        """Insert or update today's composite signal score for a symbol.
+        Ensures one row per symbol per calendar day (IST). Updates in place if already exists."""
+        try:
+            today = _now_ist().date()
+            triggers_json = json.dumps(breakdown) if isinstance(breakdown, dict) else (breakdown or '{}')
+            existing = self.db.fetch_one(
+                "SELECT id FROM signal_history WHERE symbol = ? AND CAST(signal_time AS DATE) = ?",
+                (symbol, today)
+            )
+            if existing:
+                self.db.execute(
+                    """UPDATE signal_history
+                       SET signal_score = ?, signal_type = ?, triggers = ?,
+                           prediction = ?, timeline = ?
+                       WHERE id = ?""",
+                    (score, signal_type, triggers_json, prediction, timeline, existing['id'])
+                )
+            else:
+                self.db.execute(
+                    """INSERT INTO signal_history
+                       (symbol, signal_time, signal_score, signal_type, triggers,
+                        prediction, timeline, created_at)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, SYSDATETIME())""",
+                    (symbol, _now_ist(), score, signal_type, triggers_json, prediction, timeline)
+                )
+            self.db.commit()
+            return True
+        except Exception as e:
+            logger.error(f"Error upserting signal score for {symbol}: {e}")
+            self.db.rollback()
+            return False
+
+    def get_scores_for_symbol(self, symbol: str, days: int = 30) -> List[Dict]:
+        """Get daily score history for a symbol (for trend / exit signal detection)."""
+        sql = """
+        SELECT signal_time, signal_score, signal_type, triggers, prediction, timeline
+        FROM signal_history
+        WHERE symbol = ?
+          AND signal_time >= DATEADD(DAY, ?, SYSDATETIME())
+          AND signal_score IS NOT NULL
+        ORDER BY signal_time DESC
+        """
+        return self.db.fetch_all(sql, (symbol, -days))
+
+    def get_peak_score(self, symbol: str, days: int = 30) -> Optional[float]:
+        """Return the highest signal_score seen for a symbol in the last N days."""
+        row = self.db.fetch_one(
+            """SELECT MAX(signal_score) AS peak
+               FROM signal_history
+               WHERE symbol = ?
+                 AND signal_time >= DATEADD(DAY, ?, SYSDATETIME())""",
+            (symbol, -days)
+        )
+        return float(row['peak']) if row and row.get('peak') is not None else None
+
+    def get_buy_candidates(self, min_score: float = 75, days: int = 1) -> List[Dict]:
+        """Return symbols where the latest signal_score >= min_score.
+        Used by the Active Signals dashboard tab."""
+        sql = """
+        SELECT sh.symbol, sh.signal_score, sh.signal_type, sh.triggers,
+               sh.signal_time, sh.prediction, sh.timeline
+        FROM signal_history sh
+        INNER JOIN (
+            SELECT symbol, MAX(signal_time) AS latest_time
+            FROM signal_history
+            WHERE signal_time >= DATEADD(DAY, ?, SYSDATETIME())
+              AND signal_score IS NOT NULL
+            GROUP BY symbol
+        ) latest ON sh.symbol = latest.symbol AND sh.signal_time = latest.latest_time
+        WHERE sh.signal_score >= ?
+        ORDER BY sh.signal_score DESC
+        """
+        return self.db.fetch_all(sql, (-days, min_score))
+
+    def get_exit_candidates(self, score_drop_threshold: float = 15.0, days: int = 30) -> List[Dict]:
+        """Return symbols where the current score has dropped >= threshold from their peak.
+        These are profit-booking / exit candidates."""
+        sql = """
+        WITH ranked AS (
+            SELECT symbol, signal_score, signal_type, signal_time,
+                   ROW_NUMBER() OVER (PARTITION BY symbol ORDER BY signal_time DESC) AS rn,
+                   MAX(signal_score) OVER (
+                       PARTITION BY symbol
+                       ORDER BY signal_time
+                       ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING
+                   ) AS peak_score
+            FROM signal_history
+            WHERE signal_time >= DATEADD(DAY, ?, SYSDATETIME())
+              AND signal_score IS NOT NULL
+        )
+        SELECT symbol, signal_score AS current_score, peak_score,
+               peak_score - signal_score AS score_drop, signal_type, signal_time
+        FROM ranked
+        WHERE rn = 1
+          AND peak_score >= 15
+          AND (peak_score - signal_score) >= ?
+        ORDER BY score_drop DESC
+        """
+        return self.db.fetch_all(sql, (-days, score_drop_threshold))
+
 
 class AlertModel:
     """Model for alert_log table"""
@@ -842,6 +944,7 @@ class FinancialResultsModel:
         ('type_of_company',       'NVARCHAR(50)'),
         ('class_of_security',     'NVARCHAR(50)'),
         ('presentation_currency', 'NVARCHAR(10)'),
+        ('reporting_unit',        'NVARCHAR(30)'),
         ('audit_opinion',         'NVARCHAR(200)'),
         ('segment_reporting',     'NVARCHAR(50)'),
         ('segment_description',   'NVARCHAR(200)'),
@@ -947,10 +1050,13 @@ class FinancialResultsModel:
                     logger.debug("FinancialResultsModel: skipping unaudited update for %s %s", symbol, period_end)
                     return True
 
-                # Build UPDATE
+                # Build UPDATE — skip natural key columns (handled in WHERE clause)
+                _key_cols = {'symbol', 'period_end', 'is_standalone'}
                 update_parts = []
                 update_vals = []
                 for col in self._COLUMNS:
+                    if col in _key_cols:
+                        continue
                     if col in data and data[col] is not None:
                         update_parts.append(f"{col}=?")
                         update_vals.append(data[col])
@@ -960,10 +1066,13 @@ class FinancialResultsModel:
                        f"WHERE symbol=? AND period_end=? AND is_standalone=?")
                 self.db.execute(sql, tuple(update_vals))
             else:
-                # Build INSERT
+                # Build INSERT — skip natural key columns already added above
+                _key_cols = {'symbol', 'period_end', 'is_standalone'}
                 cols = ['symbol', 'period_end', 'is_standalone']
                 vals = [symbol, period_end, is_standalone]
                 for col in self._COLUMNS:
+                    if col in _key_cols:
+                        continue
                     if col in data and data[col] is not None:
                         cols.append(col)
                         vals.append(data[col])

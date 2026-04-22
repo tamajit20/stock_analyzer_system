@@ -22,6 +22,9 @@ def modular_extract_filing_content(url: str) -> str:
     # IFIndAs financial results HTML — return structured text summary
     if 'ifindas.html' in lower_url:
         return _extract_ifindas_html(data, url)
+    # BSE Voting Results HTML — extract text, do not log as unknown
+    if '_vt.html' in lower_url or '/vtduplicateuploaddocument/' in lower_url:
+        return _extract_vt_html(data, url)
     # Try registry by file extension
     for ext, parser in _PARSER_REGISTRY.items():
         if lower_url.endswith(ext):
@@ -252,6 +255,9 @@ def extract_filing_content(url: str) -> str:
     # IFIndAs financial results HTML
     if 'ifindas.html' in lower_url:
         return _extract_ifindas_html(data, url)
+    # BSE Voting Results HTML — extract text, do not log as unknown
+    if '_vt.html' in lower_url or '/vtduplicateuploaddocument/' in lower_url:
+        return _extract_vt_html(data, url)
     # Known types
     if lower_url.endswith('.xml'):
         return _extract_xml_text(data)
@@ -1393,6 +1399,19 @@ def parse_xbrl_structured_data(url: str) -> Optional[dict]:
 # ---------------------------------------------------------------------------
 # IFIndAs HTML — Integrated Finance Ind AS filing (BSE quarterly/annual results)
 # ---------------------------------------------------------------------------
+
+def _extract_vt_html(html_bytes: bytes, url: str) -> str:
+    """Extract plain text from a BSE Voting Results (_VT.html) page.
+    Strips XBRL/HTML tags and returns clean text for scoring."""
+    try:
+        raw = html_bytes.decode('utf-8', errors='replace')
+        clean = re.sub(r'<[^>]+>', ' ', raw)
+        clean = re.sub(r'\s+', ' ', clean).strip()
+        return clean[:MAX_TEXT_LENGTH]
+    except Exception as e:
+        logger.warning("VT HTML extraction failed for %s: %s", url, e)
+        return ''
+
 
 def _extract_ifindas_html(html_bytes: bytes, url: str) -> str:
     """Extract a plain-text financial summary from an IFIndAs HTML page.

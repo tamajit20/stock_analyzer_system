@@ -120,6 +120,11 @@ def parse_financial_results_html(html_bytes: bytes, source_url: str = '') -> Dic
         if key not in sec:
             sec[key] = [_clean(v) for v in values]
 
+    # BSE IFIndAs financial tables use format: row_id | description | val | ytd_val
+    # e.g. "(a) | Revenue from operations | 1234 | 5678"
+    # Detect these rows by checking if the first cell looks like a row identifier.
+    _ROW_ID_RE = re.compile(r'^\(?[A-Za-z0-9]{1,5}\)?\.?$')
+
     for elem in doc.iter():
         tag = (elem.tag or '').lower() if isinstance(elem.tag, str) else ''
         if tag in ('h1', 'h2', 'h3', 'h4', 'h5', 'b'):
@@ -132,7 +137,16 @@ def parse_financial_results_html(html_bytes: bytes, source_url: str = '') -> Dic
                 if not cells:
                     cells = [_clean(c.text_content()) for c in row.findall('./th')]
                 if len(cells) >= 2:
-                    _merge_row(current_heading, cells[0], cells[1:])
+                    # BSE IFIndAs uses two patterns for data rows:
+                    #   a) row_id  | description | val | ytd  (e.g. "(a) | Revenue... | 1234 | 5678")
+                    #   b) <empty> | description | val | ytd  (e.g. "" | "Revenue..." | 1234 | 5678)
+                    # In both cases use cells[1] as the label, cells[2:] as values.
+                    # Otherwise (General Info style) cells[0] is the label.
+                    if (len(cells) >= 3 and cells[1]
+                            and (not cells[0] or _ROW_ID_RE.match(cells[0]))):
+                        _merge_row(current_heading, cells[1], cells[2:])
+                    else:
+                        _merge_row(current_heading, cells[0], cells[1:])
 
     # ── Lookup helpers ──────────────────────────────────────────────────────
 

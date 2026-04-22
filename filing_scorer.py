@@ -344,11 +344,13 @@ def _analyze_director_change(content_lower: str, base_score: int) -> Tuple[str, 
     """Detect resignation vs appointment of directors."""
     if 'open offer' in content_lower:
         return "Director Change - Open Offer", DIRECTOR_CHANGE_SCORES["open_offer"]
-    if 'resignation' in content_lower:
-        if 'independent director' in content_lower or 'chairman' in content_lower:
+    if 'resignation' in content_lower or 'resigned' in content_lower:
+        _key_roles = ('independent director', 'chairman', 'ceo', 'chief executive',
+                      'managing director', 'md ', 'cfo', 'chief financial')
+        if any(role in content_lower for role in _key_roles):
             return "Director Change - Key Resignation", DIRECTOR_CHANGE_SCORES["key_resignation"]
         return "Director Change - Resignation", DIRECTOR_CHANGE_SCORES["resignation"]
-    if 'appointment' in content_lower:
+    if 'appointment' in content_lower or 'appointed' in content_lower:
         return "Director Change - Appointment", DIRECTOR_CHANGE_SCORES["appointment"]
     return "Director Change", base_score
 
@@ -364,6 +366,21 @@ def _analyze_rumour(content_lower: str, base_score: int) -> Tuple[str, int]:
     if any(kw in content_lower for kw in confirm_kw):
         return "Rumour - Confirmed", RUMOUR_SCORES["confirmed"]
     return "Rumour Verification", base_score
+
+
+def _analyze_voting_result(content_lower: str, base_score: int) -> Tuple[str, int]:
+    """Detect failed resolutions in voting result filings."""
+    search_str = 'resolution is pass or not'
+    idx = 0
+    while True:
+        pos = content_lower.find(search_str, idx)
+        if pos == -1:
+            break
+        snippet = content_lower[pos + len(search_str):pos + len(search_str) + 40]
+        if re.search(r'\bno\b', snippet):
+            return "Voting Results - Resolution Failed", 65
+        idx = pos + 1
+    return "Voting Results", base_score
 
 
 def _analyze_insider_trading(content_lower: str, base_score: int) -> Tuple[str, int]:
@@ -396,6 +413,7 @@ def _adjust_by_content(category: str, score: int, content_lower: str, face_value
         "Director Change": _analyze_director_change,
         "Rumour Verification": _analyze_rumour,
         "Insider Trading": _analyze_insider_trading,
+        "Voting Results": _analyze_voting_result,
     }
     analyzer = analyzers.get(category)
     if analyzer:

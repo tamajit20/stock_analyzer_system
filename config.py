@@ -348,10 +348,10 @@ ARCHIVE_CONFIG = {
 # SIGNAL THRESHOLDS & SCORING
 # ============================================================================
 SIGNAL_THRESHOLDS = {
-    "buy_signal": 75,  # Score > 75 = BUY alert
-    "hold_signal": 50,  # Score 50-75 = HOLD
-    "watch_signal": 30,  # Score 30-50 = WATCH
-    "strong_signal": 85,  # Score > 85 = SMS alert (if enabled)
+    "buy_signal": 18,      # Score >= 18 = BUY alert (top ~0.5% of stocks on any given day)
+    "hold_signal": 12,     # Score 12-18 = HOLD (top ~10%)
+    "watch_signal": 8,     # Score 8-12 = WATCH (top ~25%)
+    "strong_signal": 22,   # Score >= 22 = STRONG_BUY (exceptionally rare, multiple signals firing)
 }
 
 SCORING_WEIGHTS = {
@@ -655,10 +655,10 @@ FINANCIAL_RESULTS_SCORES = {
 
 # Director change sub-scores
 DIRECTOR_CHANGE_SCORES = {
-    "open_offer": 60,
-    "key_resignation": 50,
-    "resignation": 42,
-    "appointment": 42,
+    "open_offer": 60,       # Someone wants to acquire — positive
+    "appointment": 42,      # New director — neutral/positive
+    "resignation": 25,      # Warning signal — director leaving
+    "key_resignation": 15,  # Strong warning — CEO/MD/CFO/Chairman/Independent director leaving
 }
 
 # Rumour verification sub-scores
@@ -797,7 +797,7 @@ DATABASE_CONFIG = {
     # SQL Server settings
     # All values can be overridden via environment variables (used in Docker)
     "server":   _os.environ.get("DB_SERVER",   r"TAMAJITLAPTOP\SQLEXPRESS"),
-    "database": _os.environ.get("DB_NAME",     "StockAnalyzerDB"),
+    "database": _os.environ.get("DB_NAME",     "StockAnalyzerDBProd"),
     "username": _os.environ.get("DB_USER",     ""),   # blank = Windows auth
     "password": _os.environ.get("DB_PASSWORD", ""),
     "connection_timeout": 30,

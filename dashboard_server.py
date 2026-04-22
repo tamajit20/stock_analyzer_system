@@ -301,23 +301,28 @@ def get_system_stats() -> Dict:
             'signal_avg_score': {},
         }
 
-def get_top_stocks(page: int = 1, per_page: int = 50, search: str = '') -> Dict:
+def get_top_stocks(page: int = 1, per_page: int = 50, search: str = '', days: int = None) -> Dict:
     """Get paginated top stocks by rating score (value-based, not just count)"""
     try:
         page = max(1, int(page))
         per_page = min(max(1, int(per_page)), 500)
         offset = (page - 1) * per_page
         search = (search or '').strip().lower()
+        days = max(1, int(days)) if days is not None else None
         
         conn = get_db_connection()
         cursor = conn.cursor()
-        
+
+        # Build optional time-window filter
+        days_filter = f"WHERE COALESCE(s.pub_date, s.fetch_timestamp) >= DATEADD(DAY, -{days}, GETDATE())" if days else ""
+
         # Get all entries grouped by symbol
-        cursor.execute("""
+        cursor.execute(f"""
             SELECT s.symbol, s.title, s.description, s.link,
                    s.filing_category, s.filing_score, s.fetch_timestamp,
                    s.filing_content, s.data_source, s.source_file, s.pub_date
             FROM raw_5min_snapshots s
+            {days_filter}
             ORDER BY s.symbol
         """)
         
@@ -341,19 +346,21 @@ def get_top_stocks(page: int = 1, per_page: int = 50, search: str = '') -> Dict:
                 stock_sources[sym].add(src)
         
         # Get company names and dates (collect into list immediately)
-        cursor.execute("""
+        cursor.execute(f"""
             SELECT s.symbol, cm.company_name,
                    COUNT(*) as entry_count,
                    MIN(COALESCE(s.pub_date, s.created_at)) as first_seen,
                    MAX(COALESCE(s.pub_date, s.created_at)) as last_seen
             FROM raw_5min_snapshots s
             LEFT JOIN company_master cm ON s.symbol = cm.symbol
+            {days_filter}
             GROUP BY s.symbol, cm.company_name
         """)
         company_rows = list(_rows_to_dicts(cursor))
 
-        # Batch-load financial results (last 2 quarters per symbol)
+        # Batch-load financial results (last 2 standalone quarters per symbol)
         # so calculate_stock_rating can apply a financial health bonus.
+        # standalone_only=True matches the same filter used in FinancialResultsModel.get_latest().
         fin_latest: Dict[str, dict] = {}      # symbol -> latest result
         fin_history: Dict[str, list] = {}     # symbol -> [q0, q1] newest first
         try:
@@ -363,6 +370,7 @@ def get_top_stocks(page: int = 1, per_page: int = 50, search: str = '') -> Dict:
                     SELECT *,
                            ROW_NUMBER() OVER (PARTITION BY symbol ORDER BY period_end DESC) AS _rn
                     FROM financial_results
+                    WHERE is_standalone = 1
                 ) t
                 WHERE _rn <= 2
             """)
@@ -672,7 +680,8 @@ def api_top_stocks():
     page = int(request.args.get('page', 1))
     per_page = int(request.args.get('per_page', 50))
     search = request.args.get('search', '')
-    return jsonify(get_top_stocks(page=page, per_page=per_page, search=search))
+    days = request.args.get('days', None, type=int)
+    return jsonify(get_top_stocks(page=page, per_page=per_page, search=search, days=days))
 
 @app.route('/api/entries')
 def api_entries():
@@ -1000,6 +1009,23 @@ def api_signal_scores():
             for r in _rows_to_dicts(cursor):
                 daily_by_symbol.setdefault(r['symbol'], []).append(r)
 
+            # Batch-load financial_results (up to 5 most-recent standalone quarters per symbol)
+            # ONE query instead of 2×N per-symbol queries during scoring.
+            fin_by_symbol: Dict = {}
+            try:
+                cursor.execute("""
+                    SELECT * FROM (
+                        SELECT *, ROW_NUMBER() OVER (PARTITION BY symbol ORDER BY period_end DESC) AS _rn
+                        FROM financial_results
+                        WHERE is_standalone = 1
+                    ) t WHERE _rn <= 5
+                """)
+                for r in _rows_to_dicts(cursor):
+                    r.pop('_rn', None)
+                    fin_by_symbol.setdefault(r['symbol'], []).append(r)
+            except Exception:
+                pass  # financial_results may be empty
+
             conn.close()
 
             db = DatabaseConnection()
@@ -1010,6 +1036,9 @@ def api_signal_scores():
             scorer.snapshot_model.get_recent = lambda sym, hours=24: raw_by_symbol.get(sym, [])
             scorer.archive_model.get_daily_history = lambda sym, days=90: daily_by_symbol.get(sym, [])
             scorer.archive_model.get_weekly_history = lambda sym, weeks=26: []
+            # Patch financial_results model to use pre-loaded data (prevents double DB access)
+            scorer.fin_results_model.get_latest = lambda sym, standalone_only=True: next(iter(fin_by_symbol.get(sym, [])), None)
+            scorer.fin_results_model.get_last_n = lambda sym, n=5, standalone_only=True: list(fin_by_symbol.get(sym, []))[:n]
             classifier = SignalClassifier()
 
             results = []
@@ -1099,6 +1128,11 @@ def api_signal_scores():
             _signal_scores_cache['ts'] = time.time()
 
         # Apply search filter (runs on cached or freshly computed results)
+
+        if search:
+            results = [r for r in results
+                       if search in r['symbol'].lower()
+                       or search in (r.get('name') or '').lower()]
 
         if active_filters:
             def _matches(r):
@@ -1624,6 +1658,104 @@ def api_health():
         'timestamp': _fmt_ist(datetime.now(IST_TZ)),
         'database': db_ok
     })
+
+# ============================================================================
+# ACTIVE SIGNALS API  (reads from pre-computed signal_history table)
+# ============================================================================
+
+@app.route('/api/active-signals')
+def api_active_signals():
+    """Return today's BUY/STRONG_BUY signals and EXIT candidates from signal_history."""
+    try:
+        import json as _json
+        conn = get_db_connection()
+        cursor = conn.cursor()
+
+        # All of today's latest scores per symbol (uses same DB as rest of dashboard)
+        cursor.execute("""
+            SELECT sh.symbol, sh.signal_score, sh.signal_type, sh.triggers,
+                   sh.signal_time, sh.prediction, sh.timeline
+            FROM signal_history sh
+            INNER JOIN (
+                SELECT symbol, MAX(signal_time) AS latest_time
+                FROM signal_history
+                WHERE signal_time >= DATEADD(DAY, -1, SYSDATETIME())
+                  AND signal_score IS NOT NULL
+                GROUP BY symbol
+            ) latest ON sh.symbol = latest.symbol
+                     AND sh.signal_time = latest.latest_time
+            ORDER BY sh.signal_score DESC
+        """)
+        buy_rows = _rows_to_dicts(cursor)
+
+        signals = []
+        for r in buy_rows:
+            try:
+                bd = _json.loads(r.get('triggers') or '{}')
+            except Exception:
+                bd = {}
+            signals.append({
+                'symbol':       r['symbol'],
+                'score':        float(r.get('signal_score') or 0),
+                'signal_type':  r.get('signal_type') or 'NEUTRAL',
+                'prediction':   r.get('prediction') or '',
+                'timeline':     r.get('timeline') or '',
+                'signal_time':  _fmt_ist(r.get('signal_time')),
+                'insider':      round(float(bd.get('insider') or 0), 1),
+                'financial':    round(float(bd.get('financial') or 0), 1),
+                'fii':          round(float(bd.get('fii') or 0), 1),
+                'governance':   round(float(bd.get('governance') or 0), 1),
+                'filing':       round(float(bd.get('filing') or 0), 1),
+                'snapshot_count': int(bd.get('snapshot_count') or 0),
+            })
+
+        # EXIT candidates: score dropped >= 15 pts from 30-day peak
+        cursor.execute("""
+            WITH ranked AS (
+                SELECT symbol, signal_score, signal_type, signal_time,
+                       ROW_NUMBER() OVER (PARTITION BY symbol ORDER BY signal_time DESC) AS rn,
+                       MAX(signal_score) OVER (
+                           PARTITION BY symbol
+                           ORDER BY signal_time
+                           ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING
+                       ) AS peak_score
+                FROM signal_history
+                WHERE signal_time >= DATEADD(DAY, -30, SYSDATETIME())
+                  AND signal_score IS NOT NULL
+            )
+            SELECT symbol, signal_score AS current_score, peak_score,
+                   peak_score - signal_score AS score_drop, signal_type, signal_time
+            FROM ranked
+            WHERE rn = 1
+              AND peak_score >= 15
+              AND (peak_score - signal_score) >= 8
+            ORDER BY score_drop DESC
+        """)
+        exit_rows = _rows_to_dicts(cursor)
+        conn.close()
+
+        exits = [{
+            'symbol':      r['symbol'],
+            'score':       float(r.get('current_score') or 0),
+            'peak_score':  float(r.get('peak_score') or 0),
+            'drop':        round(float(r.get('score_drop') or 0), 1),
+            'signal_time': _fmt_ist(r.get('signal_time')),
+        } for r in exit_rows]
+
+        type_counts = {}
+        for s in signals:
+            type_counts[s['signal_type']] = type_counts.get(s['signal_type'], 0) + 1
+
+        return jsonify({
+            'signals':     signals,
+            'exits':       exits,
+            'type_counts': type_counts,
+            'total':       len(signals),
+        })
+    except Exception as e:
+        logger.error(f"api_active_signals error: {e}")
+        return jsonify({'error': str(e), 'signals': [], 'exits': [], 'type_counts': {}, 'total': 0}), 500
+
 
 # ============================================================================
 # ERROR HANDLERS
