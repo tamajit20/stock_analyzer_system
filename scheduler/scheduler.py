@@ -4,6 +4,7 @@ Manages 5-minute sync cycles and background tasks
 """
 
 from apscheduler.schedulers.background import BackgroundScheduler
+from apscheduler.triggers.date import DateTrigger
 from apscheduler.triggers.interval import IntervalTrigger
 from apscheduler.triggers.cron import CronTrigger
 from datetime import datetime, timedelta, timezone
@@ -75,12 +76,58 @@ class BackgroundTaskScheduler:
         self.config = config
         self.scheduler = BackgroundScheduler()
 
+    @property
+    def running(self) -> bool:
+        return self.scheduler.running
+
+    def _create_job_db(self) -> DatabaseConnection:
+        """Create a dedicated DB connection for a background job thread."""
+        job_db = DatabaseConnection()
+        job_db.connect()
+        return job_db
+
+    def _resolve_job_fn(self, job_id: str):
+        return {
+            'signal_scoring': self.run_signal_scoring_pipeline,
+            'daily_pipeline': self.run_daily_pipeline,
+            'weekly_pipeline': self.run_weekly_pipeline,
+            'quarterly_pipeline': self.run_quarterly_pipeline,
+            'annual_pipeline': self.run_annual_pipeline,
+            'weekly_cleanup': self.cleanup_old_records,
+            'hourly_healthcheck': self.health_check,
+            'sector_refresh': self.refresh_sector_data,
+        }.get(job_id)
+
+    def trigger_job_now(self, job_id: str) -> bool:
+        """Dispatch a one-off immediate run for a supported background job."""
+        fn = self._resolve_job_fn(job_id)
+        if not fn:
+            return False
+
+        run_at = datetime.now(_IST)
+        self.scheduler.add_job(
+            lambda: self._timed_job(job_id, fn),
+            trigger=DateTrigger(run_date=run_at),
+            id=f"manual_{job_id}_{run_at.strftime('%Y%m%d%H%M%S%f')}",
+            name=f"Manual {job_id}",
+        )
+        return True
+
     def _timed_job(self, job_id: str, fn: Callable):
         """Run fn(), writing RUNNING at start and DONE/ERROR at end to job_last_execution."""
         started = _now_ist()
+        job_db = None
+        active_db = self.db
+
+        try:
+            job_db = self._create_job_db()
+            active_db = job_db
+        except Exception as conn_err:
+            logger.error("Could not open dedicated DB connection for %s: %s", job_id, conn_err)
+
         # ── Write RUNNING at job start ────────────────────────────────────────
         try:
-            self.db.execute("""
+            active_db.execute("""
                 MERGE job_last_execution AS t
                 USING (VALUES (?, ?)) AS s (job_id, started_at)
                 ON t.job_id = s.job_id
@@ -91,14 +138,14 @@ class BackgroundTaskScheduler:
                     (job_id, last_status, started_at, trigger_pending)
                 VALUES (s.job_id, 'RUNNING', s.started_at, 0);
             """, (job_id, started))
-            self.db.commit()
+            active_db.commit()
         except Exception as se:
             logger.warning(f"Could not mark {job_id} as RUNNING: {se}")
 
         exec_status = 'DONE'
         result_msg = 'Completed successfully'
         try:
-            fn()
+            fn(db=active_db)
         except Exception as e:
             exec_status = 'ERROR'
             result_msg = str(e)[:400]
@@ -107,16 +154,22 @@ class BackgroundTaskScheduler:
             completed = _now_ist()
             duration = (completed - started).total_seconds()
             try:
-                self.db.execute("""
+                active_db.execute("""
                     UPDATE job_last_execution SET
                         last_status = ?, result_message = ?,
                         completed_at = ?, duration_seconds = ?, trigger_pending = 0
                     WHERE job_id = ?
                 """, (exec_status, result_msg, completed, duration, job_id))
-                self.db.commit()
+                active_db.commit()
                 logger.debug(f"Recorded execution: {job_id} {exec_status} {duration:.1f}s")
             except Exception as rec_err:
                 logger.warning(f"Could not record execution timing for {job_id}: {rec_err}")
+            finally:
+                if job_db:
+                    try:
+                        job_db.close()
+                    except Exception:
+                        pass
 
     def start(self):
         """Start scheduler"""
@@ -197,7 +250,7 @@ class BackgroundTaskScheduler:
             self.scheduler.shutdown()
             logger.info("Background scheduler stopped")
 
-    def run_signal_scoring_pipeline(self):
+    def run_signal_scoring_pipeline(self, db: DatabaseConnection = None):
         """Score every active symbol with the composite SignalScorer and persist to
         signal_history.  Runs every 15 min 24x7 — data arrives continuously from NSE/BSE.
 
@@ -213,11 +266,12 @@ class BackgroundTaskScheduler:
             from database.models import SignalModel
 
             logger.info("Starting signal scoring pipeline...")
-            scorer = SignalScorer(self.db)
-            signal_model = SignalModel(self.db)
+            active_db = db or self.db
+            scorer = SignalScorer(active_db)
+            signal_model = SignalModel(active_db)
 
             # All symbols with activity AND a company_master record (FK required)
-            rows = self.db.fetch_all("""
+            rows = active_db.fetch_all("""
                 SELECT DISTINCT s.symbol
                 FROM raw_5min_snapshots s
                 INNER JOIN company_master cm ON cm.symbol = s.symbol
@@ -308,18 +362,18 @@ class BackgroundTaskScheduler:
                     msg   = (f"Score dropped {drop} pts from 30-day peak "
                              f"({peak} → {curr}). Consider booking profits.")
                     # Skip if this exact alert was already sent in the last 15 min
-                    dup = self.db.fetch_one(
+                    dup = active_db.fetch_one(
                         "SELECT COUNT(*) AS cnt FROM notification_history "
                         "WHERE title = ? AND created_at >= DATEADD(MINUTE, -15, SYSDATETIME())",
                         (title,)
                     )
                     if not dup or int(dup.get('cnt') or 0) == 0:
-                        self.db.execute(
+                        active_db.execute(
                             "INSERT INTO notification_history (title, message, notif_type) "
                             "VALUES (?, ?, ?)",
                             (title, msg, 'warning')
                         )
-                        self.db.commit()
+                        active_db.commit()
                         exit_alerts_sent += 1
 
                 if exit_candidates:
@@ -333,11 +387,11 @@ class BackgroundTaskScheduler:
         except Exception as e:
             logger.error(f"Signal scoring pipeline failed: {e}")
 
-    def run_daily_pipeline(self):
+    def run_daily_pipeline(self, db: DatabaseConnection = None):
         """Daily: aggregate yesterday's raw data, then enforce retention."""
         try:
             logger.info("Starting daily aggregation pipeline...")
-            aggregator = DataAggregator(self.db)
+            aggregator = DataAggregator(db or self.db)
 
             stats = aggregator.aggregate_daily()  # defaults to yesterday
             logger.info(f"Daily aggregation: {stats}")
@@ -353,40 +407,41 @@ class BackgroundTaskScheduler:
         except Exception as e:
             logger.error(f"Daily pipeline failed: {e}")
 
-    def run_weekly_pipeline(self):
+    def run_weekly_pipeline(self, db: DatabaseConnection = None):
         """Weekly: aggregate last week's daily data."""
         try:
             logger.info("Starting weekly aggregation pipeline...")
-            aggregator = DataAggregator(self.db)
+            aggregator = DataAggregator(db or self.db)
             stats = aggregator.aggregate_weekly()  # defaults to last week
             logger.info(f"Weekly aggregation: {stats}")
         except Exception as e:
             logger.error(f"Weekly pipeline failed: {e}")
 
-    def run_quarterly_pipeline(self):
+    def run_quarterly_pipeline(self, db: DatabaseConnection = None):
         """Quarterly: aggregate previous quarter's weekly data."""
         try:
             logger.info("Starting quarterly aggregation pipeline...")
-            aggregator = DataAggregator(self.db)
+            aggregator = DataAggregator(db or self.db)
             stats = aggregator.aggregate_quarterly()  # defaults to previous quarter
             logger.info(f"Quarterly aggregation: {stats}")
         except Exception as e:
             logger.error(f"Quarterly pipeline failed: {e}")
 
-    def run_annual_pipeline(self):
+    def run_annual_pipeline(self, db: DatabaseConnection = None):
         """Annual: aggregate previous fiscal year's quarterly data."""
         try:
             logger.info("Starting annual aggregation pipeline...")
-            aggregator = DataAggregator(self.db)
+            aggregator = DataAggregator(db or self.db)
             stats = aggregator.aggregate_annual()  # defaults to previous FY
             logger.info(f"Annual aggregation: {stats}")
         except Exception as e:
             logger.error(f"Annual pipeline failed: {e}")
 
-    def cleanup_old_records(self):
+    def cleanup_old_records(self, db: DatabaseConnection = None):
         """Cleanup old system_log and raw_rss_entries."""
         try:
             logger.info("Starting weekly cleanup...")
+            active_db = db or self.db
 
             cleanup_statements = [
                 "DELETE FROM system_log WHERE created_at < DATEADD(DAY, -30, SYSDATETIME())",
@@ -395,16 +450,16 @@ class BackgroundTaskScheduler:
 
             for stmt in cleanup_statements:
                 try:
-                    self.db.execute(stmt)
+                    active_db.execute(stmt)
                 except Exception as e:
                     logger.warning(f"Cleanup statement skipped (table may not exist): {e}")
-            self.db.commit()
+            active_db.commit()
 
             logger.info("Cleanup task completed")
         except Exception as e:
             logger.error(f"Cleanup task failed: {e}")
 
-    def refresh_sector_data(self):
+    def refresh_sector_data(self, db: DatabaseConnection = None):
         """Download latest NIFTY 500 sector list and reload SymbolLookup sector data."""
         try:
             logger.info("Refreshing sector data from NIFTY 500 CSV...")
@@ -426,12 +481,12 @@ class BackgroundTaskScheduler:
         except Exception as e:
             logger.error(f"Sector data refresh failed: {e}")
 
-    def health_check(self):
+    def health_check(self, db: DatabaseConnection = None):
         """Perform system health check"""
         try:
             from utils.helpers import SystemHealthCheck
 
-            health_check = SystemHealthCheck(self.db)
+            health_check = SystemHealthCheck(db or self.db)
             db_health = health_check.check_database_health()
 
             if db_health["status"] != "OK":
@@ -455,7 +510,7 @@ class SchedulerManager:
         self.background_scheduler = BackgroundTaskScheduler(db, config)
         self.main_scheduler = BackgroundScheduler()
 
-    def start(self, sync_callback: Callable = None):
+    def start(self, sync_callback: Callable = None, trigger_callback: Callable = None):
         """Start all schedulers"""
         try:
             # Add 5-minute sync job
@@ -471,6 +526,16 @@ class SchedulerManager:
                 coalesce=True,
                 max_instances=1,
             )
+
+            if trigger_callback:
+                self.main_scheduler.add_job(
+                    trigger_callback,
+                    trigger=IntervalTrigger(seconds=10),
+                    id="manual_trigger_poll",
+                    name="Manual Trigger Poller",
+                    coalesce=True,
+                    max_instances=1,
+                )
 
             # Start schedulers
             self.main_scheduler.start()

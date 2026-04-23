@@ -38,6 +38,7 @@
         },
         "Get-NetTCPConnection": true,
         "Get-Process": true,
-        "docker exec": true
+        "docker exec": true,
+        "sqlcmd": true
     }
 }

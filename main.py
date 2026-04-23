@@ -208,64 +208,78 @@ class StockAnalyzerApp:
 
         return downloaded
 
-    def _check_and_run_triggers(self):
-        """Poll job_last_execution for trigger_pending=1 rows and execute them."""
+    def _check_and_run_triggers(self, include_sync_cycle: bool = False):
+        """Claim pending manual triggers and dispatch supported jobs immediately."""
         try:
-            rows = self.db.fetch_all(
-                "SELECT job_id FROM job_last_execution WHERE trigger_pending = 1"
-            )
+            trigger_db = SQLServerConnection()
+            trigger_db.connect()
+            if include_sync_cycle:
+                rows = trigger_db.fetch_all("""
+                    UPDATE job_last_execution
+                    SET last_status = 'RUNNING',
+                        trigger_pending = 0,
+                        started_at = ?,
+                        completed_at = NULL,
+                        duration_seconds = NULL,
+                        result_message = 'Manual trigger dispatched'
+                    OUTPUT inserted.job_id
+                    WHERE trigger_pending = 1
+                      AND ISNULL(last_status, '') <> 'RUNNING'
+                """, (_now_ist(),))
+            else:
+                rows = trigger_db.fetch_all("""
+                    UPDATE job_last_execution
+                    SET last_status = 'RUNNING',
+                        trigger_pending = 0,
+                        started_at = ?,
+                        completed_at = NULL,
+                        duration_seconds = NULL,
+                        result_message = 'Manual trigger dispatched'
+                    OUTPUT inserted.job_id
+                    WHERE trigger_pending = 1
+                      AND job_id <> 'sync_cycle'
+                      AND ISNULL(last_status, '') <> 'RUNNING'
+                """, (_now_ist(),))
             if not rows:
+                trigger_db.close()
                 return
-
-            job_map = {
-                'signal_scoring':     getattr(self.scheduler.background_scheduler, 'run_signal_scoring_pipeline', None),
-                'daily_pipeline':     getattr(self.scheduler.background_scheduler, 'run_daily_pipeline', None),
-                'weekly_pipeline':    getattr(self.scheduler.background_scheduler, 'run_weekly_pipeline', None),
-                'quarterly_pipeline': getattr(self.scheduler.background_scheduler, 'run_quarterly_pipeline', None),
-                'annual_pipeline':    getattr(self.scheduler.background_scheduler, 'run_annual_pipeline', None),
-                'weekly_cleanup':     getattr(self.scheduler.background_scheduler, 'cleanup_old_records', None),
-                'hourly_healthcheck': getattr(self.scheduler.background_scheduler, 'health_check', None),
-                'sector_refresh':     getattr(self.scheduler.background_scheduler, 'refresh_sector_data', None),
-                'sync_cycle':         None,  # current cycle counts as the execution
-            }
+            trigger_db.commit()
+            trigger_db.close()
 
             for row in rows:
                 job_id = row['job_id']
-
-                # Mark as running, clear trigger flag
-                self.db.execute(
-                    "UPDATE job_last_execution SET last_status = 'RUNNING', trigger_pending = 0 WHERE job_id = ?",
-                    (job_id,)
-                )
-                self.db.commit()
-
-                started = _now_ist()
                 try:
                     if job_id == 'sync_cycle':
-                        result_msg = "Triggered — running as current sync cycle"
-                    elif job_id in job_map and job_map[job_id]:
-                        job_map[job_id]()
-                        result_msg = "Completed successfully"
+                        logger.info("Trigger sync_cycle: claimed for current cycle execution")
+                        continue
+
+                    dispatched = self.scheduler.background_scheduler.trigger_job_now(job_id)
+                    if dispatched:
+                        logger.info(f"Trigger {job_id}: dispatched for immediate execution")
                     else:
-                        result_msg = f"Unknown job id: {job_id}"
-                    exec_status = 'DONE'
+                        self.db.execute("""
+                            UPDATE job_last_execution SET
+                                last_status = 'ERROR',
+                                result_message = ?,
+                                completed_at = ?,
+                                duration_seconds = 0,
+                                trigger_pending = 0
+                            WHERE job_id = ?
+                        """, (f"Unknown or unsupported manual job id: {job_id}", _now_ist(), job_id))
+                        self.db.commit()
                 except Exception as je:
                     result_msg = str(je)[:400]
-                    exec_status = 'ERROR'
                     logger.error(f"Triggered job {job_id} failed: {je}")
-
-                completed = _now_ist()
-                duration = (completed - started).total_seconds()
-
-                self.db.execute("""
-                    UPDATE job_last_execution SET
-                        last_status = ?, result_message = ?,
-                        started_at = ?, completed_at = ?,
-                        duration_seconds = ?, trigger_pending = 0
-                    WHERE job_id = ?
-                """, (exec_status, result_msg, started, completed, duration, job_id))
-                self.db.commit()
-                logger.info(f"Trigger {job_id}: {exec_status} in {duration:.1f}s")
+                    self.db.execute("""
+                        UPDATE job_last_execution SET
+                            last_status = 'ERROR',
+                            result_message = ?,
+                            completed_at = ?,
+                            duration_seconds = 0,
+                            trigger_pending = 0
+                        WHERE job_id = ?
+                    """, (result_msg, _now_ist(), job_id))
+                    self.db.commit()
 
         except Exception as e:
             logger.error(f"_check_and_run_triggers failed: {e}")
@@ -282,7 +296,7 @@ class StockAnalyzerApp:
             logger.info(f"=== Starting Sync Cycle #{self.sync_cycle_count} ===")
 
             # Process any manually triggered jobs before running the cycle
-            self._check_and_run_triggers()
+            self._check_and_run_triggers(include_sync_cycle=True)
 
             cycle_stats = {
                 "cycle_number": self.sync_cycle_count,
@@ -706,9 +720,14 @@ class StockAnalyzerApp:
                 return
 
             logger.info("Starting scheduler...")
-            # Run first cycle immediately, then schedule every 5 minutes
+            # Start schedulers first so manual-trigger polling is active even
+            # during the initial sync cycle at process startup.
+            self.scheduler.start(
+                sync_callback=self.run_sync_cycle,
+                trigger_callback=self._check_and_run_triggers,
+            )
+            # Run first cycle immediately, then continue on the 5-minute schedule.
             self.run_sync_cycle()
-            self.scheduler.start(sync_callback=self.run_sync_cycle)
             self.scheduler.print_status()
 
             logger.info("Application started successfully. Press Ctrl+C to stop.")

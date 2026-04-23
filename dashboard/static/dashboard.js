@@ -16,6 +16,7 @@ const TAB_TO_TABLE = {
 };
 
 let activeTab = 'entries';  // matches the default active tab-btn in HTML
+const DASHBOARD_VIEW_STATE_KEY = 'stockAnalyzer.dashboard.viewState.v1';
 
 const API = {
     stats: '/api/stats',
@@ -66,10 +67,81 @@ const actionFeedState = { days: 7, category: '' };
 // Recent Movers: user-selected days filter (default 7)
 let recentMoversDays = 7;
 
+function persistDashboardViewState() {
+    try {
+        const pageState = {};
+        Object.keys(paginationState).forEach((tableKey) => {
+            pageState[tableKey] = {
+                page: paginationState[tableKey].page,
+                per_page: paginationState[tableKey].per_page
+            };
+        });
+
+        localStorage.setItem(DASHBOARD_VIEW_STATE_KEY, JSON.stringify({
+            activeTab,
+            recentMoversDays,
+            pagination: pageState
+        }));
+    } catch (e) {
+        // Ignore storage failures (private mode / blocked storage).
+    }
+}
+
+function restoreDashboardViewState() {
+    try {
+        const raw = localStorage.getItem(DASHBOARD_VIEW_STATE_KEY);
+        if (!raw) return;
+
+        const saved = JSON.parse(raw);
+        if (saved && typeof saved === 'object') {
+            if (saved.pagination && typeof saved.pagination === 'object') {
+                Object.keys(saved.pagination).forEach((tableKey) => {
+                    if (!paginationState[tableKey]) return;
+                    const state = saved.pagination[tableKey] || {};
+                    const page = parseInt(state.page, 10);
+                    const perPage = parseInt(state.per_page, 10);
+                    if (!Number.isNaN(page) && page > 0) paginationState[tableKey].page = page;
+                    if (!Number.isNaN(perPage) && perPage > 0) paginationState[tableKey].per_page = perPage;
+                });
+            }
+
+            const days = parseInt(saved.recentMoversDays, 10);
+            if (!Number.isNaN(days) && days > 0) recentMoversDays = days;
+
+            if (saved.activeTab && document.querySelector(`.tab-btn[data-tab="${saved.activeTab}"]`) && document.getElementById('tab-' + saved.activeTab)) {
+                activeTab = saved.activeTab;
+            }
+        }
+    } catch (e) {
+        // Ignore malformed/legacy state payload.
+    }
+}
+
+function setActiveTab(tabName) {
+    const btn = document.querySelector(`.tab-btn[data-tab="${tabName}"]`);
+    const pane = document.getElementById('tab-' + tabName);
+    if (!btn || !pane) return;
+
+    document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
+    document.querySelectorAll('.tab-pane').forEach(p => p.classList.remove('active'));
+    btn.classList.add('active');
+    pane.classList.add('active');
+    activeTab = tabName;
+}
+
+function refreshActiveTabData() {
+    const tableKey = TAB_TO_TABLE[activeTab];
+    if (tableKey) updateTableData(tableKey);
+    else if (activeTab === 'alerts') updateAlerts();
+    else if (activeTab === 'jobs') loadJobStatus();
+    else if (activeTab === 'active-signals') loadActiveSignals();
+}
+
 // Pagination helpers
 function updatePaginationState(table, state) {
     paginationState[table] = state;
     renderPaginationControls(table);
+    persistDashboardViewState();
 }
 
 function renderPaginationControls(table) {
@@ -112,19 +184,16 @@ function renderPaginationControls(table) {
 
 // Tab navigation
 document.addEventListener('DOMContentLoaded', () => {
+    restoreDashboardViewState();
+    setActiveTab(activeTab);
+
     // Tab switching — track active tab and load its data on switch
     document.querySelectorAll('.tab-btn').forEach(btn => {
         btn.addEventListener('click', () => {
-            document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
-            document.querySelectorAll('.tab-pane').forEach(p => p.classList.remove('active'));
-            btn.classList.add('active');
-            document.getElementById('tab-' + btn.dataset.tab).classList.add('active');
-            activeTab = btn.dataset.tab;
+            setActiveTab(btn.dataset.tab);
+            persistDashboardViewState();
             // Immediately load data for newly selected tab
-            const tableKey = TAB_TO_TABLE[activeTab];
-            if (tableKey) updateTableData(tableKey);
-            else if (activeTab === 'alerts') updateAlerts();
-            else if (activeTab === 'jobs') loadJobStatus();
+            refreshActiveTabData();
         });
     });
 
@@ -137,11 +206,13 @@ document.addEventListener('DOMContentLoaded', () => {
     // Recent Movers — days input
     const rmDaysInput = document.getElementById('recentMoversDaysInput');
     if (rmDaysInput) {
+        rmDaysInput.value = recentMoversDays;
         rmDaysInput.addEventListener('change', () => {
             const val = parseInt(rmDaysInput.value, 10);
             recentMoversDays = (val > 0) ? val : 7;
             rmDaysInput.value = recentMoversDays;
             paginationState.recentMovers.page = 1;
+            persistDashboardViewState();
             updateTableData('recentMovers');
         });
     }
@@ -151,14 +222,7 @@ document.addEventListener('DOMContentLoaded', () => {
     // Per-tab refresh buttons
     document.querySelectorAll('.tab-refresh-btn').forEach(btn => {
         btn.addEventListener('click', () => {
-            const tableKey = TAB_TO_TABLE[activeTab];
-            if (tableKey) {
-                updateTableData(tableKey);
-            } else if (activeTab === 'alerts') {
-                updateAlerts();
-            } else if (activeTab === 'jobs') {
-                loadJobStatus();
-            }
+            refreshActiveTabData();
             updateHealth();
             updateStats();
         });
@@ -188,6 +252,7 @@ function setupPaginationListeners() {
                 } else if (direction === 'next' && state.page < state.total_pages) {
                     state.page++;
                 }
+                persistDashboardViewState();
                 await updateTableData(tableKey);
             }
         });
@@ -203,6 +268,7 @@ function setupPaginationListeners() {
             if (paginationState[tableKey]) {
                 paginationState[tableKey].per_page = newPerPage;
                 paginationState[tableKey].page = 1; // Reset to page 1
+                persistDashboardViewState();
                 await updateTableData(tableKey);
             }
         });
@@ -215,6 +281,7 @@ function setupPaginationListeners() {
             const table = e.target.dataset.table;
             if (paginationState[table]) {
                 paginationState[table].page = page;
+                persistDashboardViewState();
                 await updateTableData(table);
             }
         }
@@ -1280,15 +1347,17 @@ async function loadJobStatus() {
             const reasonBanner = (job.warning_reason && (job.status === 'WARNING' || job.status === 'ERROR'))
                 ? `<div class="job-warning-reason ${job.status === 'ERROR' ? 'job-warning-reason--error' : ''}">\u26A0 ${escapeHtml(job.warning_reason)}</div>` : '';
 
-            // Only show rows that have real values; merge start/end/duration into one row
-            const timingRow = (job.last_exec_started || job.last_exec_ended || job.last_exec_duration)
-                ? `<div class="job-meta-row">
-                    <span class="job-meta-label">Execution</span>
-                    <span class="job-meta-timing">
-                        ${job.last_exec_duration ? `<span class="job-duration-badge">${escapeHtml(job.last_exec_duration)}</span>` : ''}
-                        ${job.last_exec_ended ? escapeHtml(job.last_exec_ended) : (job.last_exec_started ? escapeHtml(job.last_exec_started) : '')}
-                    </span>
-                   </div>` : '';
+            const startedRow = job.last_exec_started
+                ? `<div class="job-meta-row"><span class="job-meta-label">Started</span><span>${escapeHtml(job.last_exec_started)}</span></div>`
+                : '';
+
+            const endedRow = job.last_exec_ended
+                ? `<div class="job-meta-row"><span class="job-meta-label">Ended</span><span>${escapeHtml(job.last_exec_ended)}</span></div>`
+                : '';
+
+            const durationRow = job.last_exec_duration
+                ? `<div class="job-meta-row"><span class="job-meta-label">Duration</span><span class="job-meta-timing"><span class="job-duration-badge">${escapeHtml(job.last_exec_duration)}</span></span></div>`
+                : '';
 
             const metricRow = job.metric
                 ? `<div class="job-meta-row"><span class="job-meta-label">Result</span><span>${escapeHtml(job.metric)}</span></div>` : '';
@@ -1306,7 +1375,9 @@ async function loadJobStatus() {
                 <div class="job-description">${escapeHtml(job.description)}</div>
                 <div class="job-meta-section">
                     <div class="job-meta-row"><span class="job-meta-label">Last run</span><span>${escapeHtml(job.last_run || '—')}</span></div>
-                    ${timingRow}
+                    ${startedRow}
+                    ${endedRow}
+                    ${durationRow}
                     ${metricRow}
                     <div class="job-meta-row"><span class="job-meta-label">Next expected</span><span>${escapeHtml(job.next_run || '—')}</span></div>
                 </div>

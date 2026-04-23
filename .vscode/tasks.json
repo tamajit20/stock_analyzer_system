@@ -1,0 +1,73 @@
+{
+	"version": "2.0.0",
+	"tasks": [
+		{
+			"label": "Rebuild Dashboard Container",
+			"type": "shell",
+			"command": "docker",
+			"args": [
+				"compose",
+				"--env-file",
+				".env.docker",
+				"up",
+				"-d",
+				"--build",
+				"dashboard"
+			],
+			"isBackground": false
+		},
+		{
+			"label": "Check Dashboard Container",
+			"type": "shell",
+			"command": "docker",
+			"args": [
+				"ps",
+				"--filter",
+				"name=stock_dashboard",
+				"--format",
+				"table {{.Names}}\\t{{.Status}}\\t{{.Image}}"
+			],
+			"isBackground": false
+		},
+		{
+			"label": "Force Rebuild Dashboard",
+			"type": "shell",
+			"command": "docker",
+			"args": [
+				"compose",
+				"--env-file",
+				".env.docker",
+				"up",
+				"-d",
+				"--build",
+				"--force-recreate",
+				"dashboard"
+			],
+			"isBackground": false
+		},
+		{
+			"label": "Inspect Dashboard Image",
+			"type": "shell",
+			"command": "docker",
+			"args": [
+				"inspect",
+				"stock_dashboard",
+				"--format",
+				"{{.Image}}"
+			],
+			"isBackground": false
+		},
+		{
+			"label": "Inspect Dashboard Image 2",
+			"type": "shell",
+			"command": "docker inspect stock_dashboard --format \"{{.Image}}\"",
+			"isBackground": false
+		},
+		{
+			"label": "Check Dashboard Container Plain",
+			"type": "shell",
+			"command": "docker ps --filter name=stock_dashboard",
+			"isBackground": false
+		}
+	]
+}
