@@ -11,6 +11,7 @@ from datetime import datetime, timedelta, timezone
 import json
 import logging
 import pyodbc
+import re
 import sys
 import threading
 import time
@@ -41,6 +42,147 @@ def _fmt_ist(dt) -> str:
             dt = dt.astimezone(IST_TZ)
         return dt.strftime('%d-%b-%Y %H:%M:%S IST')
     return str(dt)
+
+
+def _normalize_dividend_title(title: str) -> str:
+    """Collapse a dividend/corporate-action title into a comparable key."""
+    txt = (title or '').lower()
+    txt = re.sub(r'[^a-z0-9]+', ' ', txt)
+    tokens = [
+        token for token in txt.split()
+        if token not in {
+            'board', 'meeting', 'outcome', 'outcomes', 'announcement', 'announces',
+            'declares', 'declared', 'intimation', 'regulation', 'under', 'record',
+            'date', 'ex', 'dividend', 'interim', 'final', 'special', 'for', 'the',
+            'of', 'and', 'to', 'on'
+        }
+    ]
+    return ' '.join(tokens[:8])
+
+
+def _build_dividend_events(rows: List[dict]) -> List[dict]:
+    """Merge dividend announcement rows with later ex-date-only rows for the same event."""
+    if not rows:
+        return []
+
+    def _amount_key(value):
+        if value is None:
+            return None
+        try:
+            return round(float(value), 4)
+        except Exception:
+            return None
+
+    ordered_rows = sorted(
+        rows,
+        key=lambda item: item.get('fetch_timestamp') or datetime.min,
+        reverse=True,
+    )
+
+    events = []
+    for row in ordered_rows:
+        fetch_ts = row.get('fetch_timestamp')
+        title = row.get('title') or ''
+        corporate_action = row.get('corporate_action') or ''
+        amount = row.get('amount')
+        ex_date = row.get('ex_date')
+        title_key = _normalize_dividend_title(title)
+        action_key = _normalize_dividend_title(corporate_action)
+        amount_key = _amount_key(amount)
+
+        best_event = None
+        best_score = -1
+        for event in events:
+            score = -1
+            event_amount_key = _amount_key(event.get('amount'))
+            same_amount = amount_key is not None and event_amount_key is not None and amount_key == event_amount_key
+            same_title = title_key and title_key == event.get('title_key')
+            same_action = action_key and action_key == event.get('action_key')
+
+            event_ts = event.get('fetch_timestamp')
+            age_days = None
+            if isinstance(fetch_ts, datetime) and isinstance(event_ts, datetime):
+                age_days = abs((fetch_ts - event_ts).total_seconds()) / 86400
+
+            if same_amount and (same_title or same_action):
+                score = 5
+            elif same_amount and (age_days is None or age_days <= 45):
+                score = 4
+            elif same_title and same_action:
+                score = 3
+            elif (same_title or same_action) and (age_days is None or age_days <= 21):
+                score = 2
+            elif ex_date and event.get('amount') is not None and (same_title or same_action):
+                score = 1
+
+            if score > best_score:
+                best_score = score
+                best_event = event
+
+        if best_event and best_score > 0:
+            if best_event.get('amount') is None and amount is not None:
+                best_event['amount'] = float(amount)
+            if amount is not None and isinstance(fetch_ts, datetime):
+                best_event['amount_ts'] = fetch_ts
+                best_event['has_amount_row'] = True
+            if not best_event.get('ex_date') and ex_date:
+                best_event['ex_date'] = str(ex_date)
+            if ex_date and isinstance(fetch_ts, datetime):
+                best_event['ex_date_ts'] = fetch_ts
+                best_event['has_ex_date_row'] = True
+            if title and len(title) > len(best_event.get('title') or ''):
+                best_event['title'] = title
+                best_event['title_key'] = title_key
+            if corporate_action and len(corporate_action) > len(best_event.get('corporate_action') or ''):
+                best_event['corporate_action'] = corporate_action
+                best_event['action_key'] = action_key
+            if isinstance(fetch_ts, datetime):
+                current_ts = best_event.get('fetch_timestamp')
+                if not isinstance(current_ts, datetime) or fetch_ts > current_ts:
+                    best_event['fetch_timestamp'] = fetch_ts
+            best_event['source_count'] = int(best_event.get('source_count') or 1) + 1
+            continue
+
+        if amount is None and not ex_date:
+            continue
+
+        events.append({
+            'date': _fmt_ist(fetch_ts),
+            'fetch_timestamp': fetch_ts,
+            'title': title,
+            'title_key': title_key,
+            'corporate_action': corporate_action,
+            'action_key': action_key,
+            'amount': float(amount) if amount is not None else None,
+            'ex_date': str(ex_date) if ex_date else '',
+            'amount_ts': fetch_ts if amount is not None and isinstance(fetch_ts, datetime) else None,
+            'ex_date_ts': fetch_ts if ex_date and isinstance(fetch_ts, datetime) else None,
+            'has_amount_row': amount is not None,
+            'has_ex_date_row': bool(ex_date),
+            'source_count': 1,
+        })
+
+    cleaned = []
+    for event in events:
+        amount_ts = event.get('amount_ts')
+        ex_date_ts = event.get('ex_date_ts')
+        ex_date_added_later = bool(
+            event.get('source_count', 1) > 1
+            and event.get('ex_date')
+            and isinstance(amount_ts, datetime)
+            and isinstance(ex_date_ts, datetime)
+            and ex_date_ts > amount_ts
+        )
+        cleaned.append({
+            'date': event.get('date') or _fmt_ist(event.get('fetch_timestamp')),
+            'title': event.get('title') or '',
+            'amount': event.get('amount'),
+            'ex_date': event.get('ex_date') or '',
+            'corporate_action': event.get('corporate_action') or '',
+            'source_count': event.get('source_count', 1),
+            'ex_date_added_later': ex_date_added_later,
+        })
+    return cleaned
 
 class ISTJSONProvider(DefaultJSONProvider):
     def default(self, obj):
@@ -877,7 +1019,7 @@ def api_entries_by_symbol(symbol):
         conn = get_db_connection()
         cursor = conn.cursor()
         cursor.execute("""
-            SELECT TOP 50 s.id, s.symbol, s.title, s.link, s.description,
+            SELECT TOP 100 s.id, s.symbol, s.title, s.link, s.description,
                    s.data_source, s.source_file, s.fetch_timestamp, s.created_at,
                    s.pub_date, s.corporate_action, s.filing_category, s.filing_score
             FROM raw_5min_snapshots s
@@ -2092,6 +2234,255 @@ def api_trigger_job(job_id):
     except Exception as e:
         logger.error(f"api_trigger_job error: {e}")
         return jsonify({'error': str(e)}), 500
+
+
+# ============================================================================
+# COMPANY DETAIL  API
+# ============================================================================
+
+@app.route('/api/company-detail/<symbol>')
+def api_company_detail(symbol):
+    """Rich company detail for the deep-dive modal: profile, signals, financials, holdings, insider, dividends, governance."""
+    import json as _json
+    try:
+        conn = get_db_connection()
+        cursor = conn.cursor()
+        result = {'symbol': symbol}
+
+        # --- Profile ---
+        cursor.execute("""
+            SELECT company_name, sector, industry, market_cap_crores,
+                   isin, bse_code, nse_code, exchange, face_value
+            FROM company_master WHERE symbol = ?
+        """, (symbol,))
+        row = cursor.fetchone()
+        if row:
+            result['profile'] = {
+                'company_name': row[0] or symbol,
+                'sector': row[1] or '',
+                'industry': row[2] or '',
+                'market_cap_crores': float(row[3]) if row[3] else None,
+                'isin': row[4] or '',
+                'bse_code': row[5],
+                'nse_code': row[6] or '',
+                'exchange': row[7] or '',
+                'face_value': float(row[8]) if row[8] else None,
+            }
+        else:
+            result['profile'] = {'company_name': symbol}
+
+        # --- Latest signal ---
+        cursor.execute("""
+            SELECT TOP 1 signal_time, signal_score, signal_type, triggers,
+                         prediction, timeline
+            FROM signal_history WHERE symbol = ? ORDER BY signal_time DESC
+        """, (symbol,))
+        row = cursor.fetchone()
+        if row:
+            try:
+                bd = _json.loads(row[3] or '{}')
+            except Exception:
+                bd = {}
+            result['latest_signal'] = {
+                'signal_time': _fmt_ist(row[0]),
+                'score': float(row[1]) if row[1] else 0,
+                'signal_type': row[2] or '',
+                'prediction': row[4] or '',
+                'timeline': row[5] or '',
+                'insider':    round(float(bd.get('insider') or 0), 1),
+                'financial':  round(float(bd.get('financial') or 0), 1),
+                'fii':        round(float(bd.get('fii') or 0), 1),
+                'governance': round(float(bd.get('governance') or 0), 1),
+                'filing':     round(float(bd.get('filing') or 0), 1),
+                'triggers_detail': bd,
+            }
+        else:
+            result['latest_signal'] = None
+
+        # --- Signal trend (last 30 signals for score chart) ---
+        cursor.execute("""
+            SELECT TOP 30 signal_time, signal_score, signal_type
+            FROM signal_history WHERE symbol = ? ORDER BY signal_time DESC
+        """, (symbol,))
+        result['signal_trend'] = [
+            {'signal_time': _fmt_ist(r[0]), 'score': float(r[1]) if r[1] else 0, 'signal_type': r[2] or ''}
+            for r in cursor.fetchall()
+        ]
+
+        # --- Financials (last 8 standalone quarters from financial_results) ---
+        cursor.execute("""
+            SELECT TOP 24 period_end, quarter, reporting_type, fiscal_year,
+                         revenue_operations, net_profit, eps_basic,
+                         operating_margin, net_margin, ebitda, ebitda_margin,
+                         total_assets, total_equity, total_borrowings,
+                         operating_cashflow, free_cash_flow, roe, debt_to_equity, current_ratio
+            FROM financial_results WHERE symbol = ? AND is_standalone = 1
+            ORDER BY period_end DESC
+        """, (symbol,))
+        fin_rows = []
+        for r in cursor.fetchall():
+            fin_rows.append({
+                'period_end': str(r[0]) if r[0] else '',
+                'quarter': r[1] or '',
+                'reporting_type': r[2] or '',
+                'fiscal_year': r[3],
+                'revenue': float(r[4]) if r[4] is not None else None,
+                'net_profit': float(r[5]) if r[5] is not None else None,
+                'eps': float(r[6]) if r[6] is not None else None,
+                'operating_margin': float(r[7]) if r[7] is not None else None,
+                'net_margin': float(r[8]) if r[8] is not None else None,
+                'ebitda': float(r[9]) if r[9] is not None else None,
+                'ebitda_margin': float(r[10]) if r[10] is not None else None,
+                'total_assets': float(r[11]) if r[11] is not None else None,
+                'total_equity': float(r[12]) if r[12] is not None else None,
+                'total_borrowings': float(r[13]) if r[13] is not None else None,
+                'operating_cashflow': float(r[14]) if r[14] is not None else None,
+                'free_cash_flow': float(r[15]) if r[15] is not None else None,
+                'roe': float(r[16]) if r[16] is not None else None,
+                'debt_to_equity': float(r[17]) if r[17] is not None else None,
+                'current_ratio': float(r[18]) if r[18] is not None else None,
+            })
+        result['financials'] = fin_rows
+
+        # --- Quarterly archive ---
+        try:
+            cursor.execute("""
+                SELECT TOP 8 fiscal_year, quarter, quarter_start, quarter_end,
+                             revenue, revenue_growth_qoq, revenue_growth_yoy,
+                             profit, profit_growth_qoq, profit_growth_yoy,
+                             insider_sentiment, fii_entry_exit
+                FROM archive_quarterly WHERE symbol = ?
+                ORDER BY fiscal_year DESC, quarter DESC
+            """, (symbol,))
+            result['quarterly'] = _rows_to_dicts(cursor)
+        except Exception:
+            result['quarterly'] = []
+
+        # --- Annual archive ---
+        try:
+            cursor.execute("""
+                SELECT fiscal_year, revenue, revenue_cagr_3yr,
+                       profit, profit_cagr_3yr, eps,
+                       sector, industry, market_cap_crores, dividend_per_share
+                FROM archive_annual WHERE symbol = ?
+                ORDER BY fiscal_year DESC
+            """, (symbol,))
+            result['annual'] = _rows_to_dicts(cursor)
+        except Exception:
+            result['annual'] = []
+
+        # --- Holdings snapshot (latest with FII/DII/promoter data) ---
+        cursor.execute("""
+            SELECT TOP 1 fii_holding_percent, dii_holding_percent,
+                         promoter_holding_percent, fetch_timestamp
+            FROM raw_5min_snapshots
+            WHERE symbol = ?
+              AND (fii_holding_percent IS NOT NULL
+                   OR dii_holding_percent IS NOT NULL
+                   OR promoter_holding_percent IS NOT NULL)
+            ORDER BY fetch_timestamp DESC
+        """, (symbol,))
+        row = cursor.fetchone()
+        result['holdings_snapshot'] = {
+            'fii': float(row[0]) if row[0] is not None else None,
+            'dii': float(row[1]) if row[1] is not None else None,
+            'promoter': float(row[2]) if row[2] is not None else None,
+            'as_of': _fmt_ist(row[3]),
+        } if row else None
+
+        # --- Holdings trend (last 90 days from archive_daily) ---
+        try:
+            cursor.execute("""
+                SELECT TOP 90 date, fii_holdings
+                FROM archive_daily WHERE symbol = ? AND fii_holdings IS NOT NULL
+                ORDER BY date DESC
+            """, (symbol,))
+            result['holdings_trend'] = [
+                {'date': str(r[0]), 'fii': float(r[1]) if r[1] is not None else None}
+                for r in cursor.fetchall()
+            ]
+        except Exception:
+            result['holdings_trend'] = []
+
+        # --- Insider recent (last 20 rows with activity) ---
+        cursor.execute("""
+            SELECT TOP 20 fetch_timestamp, title,
+                          insider_buys, insider_sells,
+                          insider_buy_value, insider_sell_value,
+                          insider_buy_quantity, insider_sell_quantity
+            FROM raw_5min_snapshots
+            WHERE symbol = ? AND (insider_buys > 0 OR insider_sells > 0)
+            ORDER BY fetch_timestamp DESC
+        """, (symbol,))
+        insider_rows = []
+        for r in cursor.fetchall():
+            insider_rows.append({
+                'date': _fmt_ist(r[0]),
+                'title': r[1] or '',
+                'buys': int(r[2] or 0),
+                'sells': int(r[3] or 0),
+                'buy_value': float(r[4]) if r[4] is not None else None,
+                'sell_value': float(r[5]) if r[5] is not None else None,
+                'buy_qty': float(r[6]) if r[6] is not None else None,
+                'sell_qty': float(r[7]) if r[7] is not None else None,
+            })
+        result['insider_recent'] = insider_rows
+
+        # --- Dividends (from snapshots) ---
+        cursor.execute("""
+            SELECT TOP 60 fetch_timestamp, title, dividend_announced, dividend_ex_date, corporate_action
+            FROM raw_5min_snapshots
+            WHERE symbol = ?
+              AND (dividend_announced IS NOT NULL OR dividend_ex_date IS NOT NULL)
+            ORDER BY fetch_timestamp DESC
+        """, (symbol,))
+        dividend_rows = [
+            {
+                'fetch_timestamp': r[0],
+                'title': r[1] or '',
+                'amount': float(r[2]) if r[2] is not None else None,
+                'ex_date': r[3],
+                'corporate_action': r[4] or '',
+            }
+            for r in cursor.fetchall()
+        ]
+        result['dividends'] = _build_dividend_events(dividend_rows)
+
+        # Annual dividend per share from archive_annual
+        try:
+            cursor.execute("""
+                SELECT fiscal_year, dividend_per_share FROM archive_annual
+                WHERE symbol = ? AND dividend_per_share IS NOT NULL
+                ORDER BY fiscal_year DESC
+            """, (symbol,))
+            result['dividends_annual'] = [
+                {'fiscal_year': r[0], 'dps': float(r[1])} for r in cursor.fetchall()
+            ]
+        except Exception:
+            result['dividends_annual'] = []
+
+        # --- Governance (latest snapshot) ---
+        cursor.execute("""
+            SELECT TOP 1 governance_score, brsr_score, fetch_timestamp
+            FROM raw_5min_snapshots
+            WHERE symbol = ?
+              AND (governance_score IS NOT NULL OR brsr_score IS NOT NULL)
+            ORDER BY fetch_timestamp DESC
+        """, (symbol,))
+        row = cursor.fetchone()
+        result['governance'] = {
+            'governance_score': float(row[0]) if row[0] is not None else None,
+            'brsr_score': float(row[1]) if row[1] is not None else None,
+            'as_of': _fmt_ist(row[2]),
+        } if row else None
+
+        conn.close()
+        return jsonify(result)
+
+    except Exception as e:
+        logger.error(f"api_company_detail error for {symbol}: {e}", exc_info=True)
+        return jsonify({'error': str(e)}), 500
+
 # ============================================================================
 
 @app.errorhandler(404)

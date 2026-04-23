@@ -604,7 +604,37 @@
         </div><!-- end main-layout -->
     </div><!-- end app-shell -->
 
-    <script src="{{ url_for('static', filename='dashboard.js') }}?v=20"></script>
+    <!-- Company Detail Modal -->
+    <div id="companyDetailModal" class="cdm-overlay" style="display:none" role="dialog" aria-modal="true">
+        <div class="cdm-modal">
+            <div class="cdm-header">
+                <div class="cdm-header-left">
+                    <span id="cdmSymbol" class="cdm-symbol"></span>
+                    <span id="cdmName" class="cdm-name"></span>
+                    <span id="cdmBadge" class="cdm-signal-badge"></span>
+                    <span id="cdmScore" class="cdm-score-badge"></span>
+                </div>
+                <button class="cdm-close" id="cdmClose" title="Close">&times;</button>
+            </div>
+            <nav class="cdm-tabs" id="cdmTabs">
+                <button class="cdm-tab-btn active" data-tab="overview">Overview</button>
+                <button class="cdm-tab-btn" data-tab="financials">Financials</button>
+                <button class="cdm-tab-btn" data-tab="holdings">Holdings &amp; Insider</button>
+                <button class="cdm-tab-btn" data-tab="dividends">Dividends</button>
+                <button class="cdm-tab-btn" data-tab="filings">Filings &amp; Links</button>
+            </nav>
+            <div class="cdm-body" id="cdmBody">
+                <section class="cdm-section active" id="cdm-overview"></section>
+                <section class="cdm-section" id="cdm-financials"></section>
+                <section class="cdm-section" id="cdm-holdings"></section>
+                <section class="cdm-section" id="cdm-dividends"></section>
+                <section class="cdm-section" id="cdm-filings"></section>
+            </div>
+        </div>
+    </div>
+
+    <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script>
+    <script src="{{ url_for('static', filename='dashboard.js') }}?v=21"></script>
     <script src="{{ url_for('static', filename='notifications.js') }}?v=7"></script>
 </body>
 </html>

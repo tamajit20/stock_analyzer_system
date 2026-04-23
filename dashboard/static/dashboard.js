@@ -1205,7 +1205,7 @@ function asSignalCard(s) {
     const tlHtml   = s.timeline   ? `<div class="as-timeline">${escapeHtml(s.timeline)}</div>` : '';
     const scoreColor = s.score >= 22 ? '#059669' : s.score >= 18 ? '#10b981' : s.score >= 12 ? '#92400e' : '#374151';
 
-    return `<div class="as-card">
+    return `<div class="as-card as-clickable" onclick="openCompanyDetailModal('${escapeHtml(s.symbol)}')">
         <div class="as-card-header">
             <span class="as-symbol">${escapeHtml(s.symbol)}</span>
             <span class="signal-type-badge ${typeCls}">${escapeHtml(s.signal_type.replace('_',' '))}</span>
@@ -1214,6 +1214,7 @@ function asSignalCard(s) {
         ${predHtml}${tlHtml}
         <div class="as-bars">${barsHtml}</div>
         <div class="as-card-footer">${escapeHtml(s.signal_time || '')}</div>
+        <div class="as-card-view-btn">&#128269; View Details</div>
     </div>`;
 }
 
@@ -1234,6 +1235,631 @@ function asExitCard(s) {
 }
 // ─────────────────────────────────────────────────────────────────────────────
 
+// Wire clear button for Alerts tab
+// ─────────────────────────────────────────────────────────────────────────────
+// COMPANY DETAIL MODAL
+// ─────────────────────────────────────────────────────────────────────────────
+
+// Session cache so we don't re-fetch the same symbol within one page load
+const _cdmCache = {};
+
+// Track Chart.js instances so we can destroy them before re-creating
+const _cdmCharts = {};
+
+function _destroyCdmChart(id) {
+    if (_cdmCharts[id]) {
+        try { _cdmCharts[id].destroy(); } catch(e) {}
+        delete _cdmCharts[id];
+    }
+}
+
+function _cdmFmt(v, digits=1) {
+    if (v === null || v === undefined) return '—';
+    const n = parseFloat(v);
+    if (isNaN(n)) return '—';
+    return n.toFixed(digits);
+}
+
+function _cdmFmtCr(v) {
+    if (v === null || v === undefined) return '—';
+    const n = parseFloat(v);
+    if (isNaN(n) || n === 0) return '—';
+    return '₹' + (n >= 10000 ? (n/10000).toFixed(2) + 'L Cr' : n.toFixed(2) + ' Cr');
+}
+
+function _cdmColor(v) {
+    if (v === null || v === undefined) return '';
+    return parseFloat(v) >= 0 ? 'cdm-pos' : 'cdm-neg';
+}
+
+function _cdmPct(v) {
+    if (v === null || v === undefined) return '—';
+    const n = parseFloat(v);
+    if (isNaN(n)) return '—';
+    return (n >= 0 ? '+' : '') + n.toFixed(1) + '%';
+}
+
+function openCompanyDetailModal(symbol) {
+    const overlay = document.getElementById('companyDetailModal');
+    overlay.style.display = 'flex';
+    document.body.style.overflow = 'hidden';
+
+    // Reset header
+    document.getElementById('cdmSymbol').textContent = symbol;
+    document.getElementById('cdmName').textContent = '';
+    document.getElementById('cdmBadge').textContent = '';
+    document.getElementById('cdmBadge').className = 'cdm-signal-badge';
+    document.getElementById('cdmScore').textContent = '';
+
+    // Reset to Overview tab
+    document.querySelectorAll('.cdm-tab-btn').forEach(b => b.classList.remove('active'));
+    document.querySelector('.cdm-tab-btn[data-tab="overview"]').classList.add('active');
+    document.querySelectorAll('.cdm-section').forEach(s => s.classList.remove('active'));
+    document.getElementById('cdm-overview').classList.add('active');
+    document.getElementById('cdm-overview').innerHTML = '<div class="cdm-loading">Loading…</div>';
+    ['financials','holdings','dividends','filings'].forEach(t => {
+        document.getElementById('cdm-' + t).innerHTML = '';
+    });
+
+    // Destroy stale charts
+    Object.keys(_cdmCharts).forEach(k => _destroyCdmChart(k));
+
+    if (_cdmCache[symbol]) {
+        _renderCdmModal(symbol, _cdmCache[symbol]);
+        return;
+    }
+
+    fetch('/api/company-detail/' + encodeURIComponent(symbol))
+        .then(r => r.json())
+        .then(data => {
+            _cdmCache[symbol] = data;
+            _renderCdmModal(symbol, data);
+        })
+        .catch(err => {
+            document.getElementById('cdm-overview').innerHTML =
+                '<div class="cdm-no-data">Failed to load company data: ' + escapeHtml(String(err)) + '</div>';
+        });
+}
+
+function closeCompanyDetailModal() {
+    document.getElementById('companyDetailModal').style.display = 'none';
+    document.body.style.overflow = '';
+}
+
+function _renderCdmModal(symbol, data) {
+    const profile = data.profile || {};
+    const sig = data.latest_signal;
+
+    // Header
+    document.getElementById('cdmSymbol').textContent = symbol;
+    document.getElementById('cdmName').textContent = profile.company_name || '';
+    if (sig) {
+        const badgeEl = document.getElementById('cdmBadge');
+        badgeEl.textContent = (sig.signal_type || '').replace(/_/g,' ');
+        const clsMap = { 'STRONG_BUY': 'cdm-buy-strong', 'BUY': 'cdm-buy', 'HOLD': 'cdm-hold', 'WATCH': 'cdm-watch', 'SELL': 'cdm-sell' };
+        badgeEl.className = 'cdm-signal-badge ' + (clsMap[sig.signal_type] || '');
+        document.getElementById('cdmScore').textContent = sig.score.toFixed(1) + ' pts';
+    }
+
+    _renderCdmOverview(symbol, data);
+}
+
+// ── Overview tab ─────────────────────────────────────────────────────────────
+function _renderCdmOverview(symbol, data) {
+    const el = document.getElementById('cdm-overview');
+    const profile = data.profile || {};
+    const sig = data.latest_signal;
+    const trend = (data.signal_trend || []).slice().reverse(); // oldest first for chart
+
+    let html = '';
+
+    // Profile row
+    const pItems = [
+        ['Sector',      profile.sector],
+        ['Industry',    profile.industry],
+        ['Market Cap',  profile.market_cap_crores ? '₹' + parseFloat(profile.market_cap_crores).toFixed(0) + ' Cr' : null],
+        ['Exchange',    profile.exchange],
+        ['BSE Code',    profile.bse_code],
+        ['NSE Symbol',  profile.nse_code],
+        ['ISIN',        profile.isin],
+        ['Face Value',  profile.face_value ? '₹' + profile.face_value : null],
+    ].filter(([,v]) => v);
+
+    if (pItems.length) {
+        html += '<div class="cdm-profile-grid">' +
+            pItems.map(([l,v]) =>
+                `<div class="cdm-profile-item"><div class="cdm-profile-label">${l}</div><div class="cdm-profile-value">${escapeHtml(String(v))}</div></div>`
+            ).join('') + '</div>';
+    }
+
+    // Signal details
+    if (sig) {
+        html += '<div class="cdm-section-title">Signal Components</div>';
+        const comps = [
+            ['Insider Activity',  sig.insider,    '#6366f1'],
+            ['Financial Health',  sig.financial,  '#10b981'],
+            ['FII / DII Flow',    sig.fii,        '#f59e0b'],
+            ['Governance',        sig.governance, '#8b5cf6'],
+            ['Filing Score',      sig.filing,     '#0ea5e9'],
+        ];
+        html += '<div class="cdm-comp-bars">' + comps.map(([label, val, color]) => {
+            const pct = Math.min(100, parseFloat(val || 0)).toFixed(0);
+            return `<div class="cdm-bar-row">
+                <span class="cdm-bar-label">${label}</span>
+                <div class="cdm-bar-track"><div class="cdm-bar-fill" style="width:${pct}%;background:${color}"></div></div>
+                <span class="cdm-bar-val">${parseFloat(val || 0).toFixed(1)}</span>
+            </div>`;
+        }).join('') + '</div>';
+
+        if (sig.prediction || sig.timeline) {
+            html += `<div class="cdm-profile-grid">`;
+            if (sig.prediction) html += `<div class="cdm-profile-item"><div class="cdm-profile-label">Prediction</div><div class="cdm-profile-value">${escapeHtml(sig.prediction)}</div></div>`;
+            if (sig.timeline)   html += `<div class="cdm-profile-item"><div class="cdm-profile-label">Timeline</div><div class="cdm-profile-value">${escapeHtml(sig.timeline)}</div></div>`;
+            html += '</div>';
+        }
+
+        // Triggers
+        const td = sig.triggers_detail || {};
+        const triggersList = (td.reasons || td.triggered_rules || []);
+        if (triggersList.length) {
+            html += '<div class="cdm-section-title">Trigger Reasons</div>' +
+                '<div class="cdm-triggers-list">' +
+                triggersList.map(t => `<span class="cdm-trigger-pill">${escapeHtml(String(t))}</span>`).join('') +
+                '</div>';
+        }
+    } else {
+        html += '<div class="cdm-no-data">No signal data available for this symbol.</div>';
+    }
+
+    el.innerHTML = html;
+
+    // Score trend chart
+    if (trend.length > 1) {
+        const chartWrap = document.createElement('div');
+        chartWrap.className = 'cdm-chart-wrap';
+        chartWrap.innerHTML = '<div class="cdm-chart-title">Signal Score Trend (last 30)</div><canvas id="cdmScoreTrendChart"></canvas>';
+        el.appendChild(chartWrap);
+
+        const canvas = document.getElementById('cdmScoreTrendChart');
+        _destroyCdmChart('scoreTrend');
+        _cdmCharts['scoreTrend'] = new Chart(canvas.getContext('2d'), {
+            type: 'line',
+            data: {
+                labels: trend.map(r => r.signal_time ? r.signal_time.slice(0,11) : ''),
+                datasets: [{
+                    label: 'Score',
+                    data: trend.map(r => r.score),
+                    borderColor: '#3b82f6',
+                    backgroundColor: 'rgba(59,130,246,0.1)',
+                    borderWidth: 2,
+                    pointRadius: 3,
+                    fill: true,
+                    tension: 0.3,
+                }]
+            },
+            options: {
+                responsive: true,
+                plugins: { legend: { display: false } },
+                scales: {
+                    x: { ticks: { color: '#64748b', maxRotation: 45, font: { size: 10 } }, grid: { color: '#1e293b' } },
+                    y: { ticks: { color: '#64748b', font: { size: 10 } }, grid: { color: '#1e293b' }, min: 0, max: 100 },
+                }
+            }
+        });
+    }
+}
+
+// ── Financials tab ────────────────────────────────────────────────────────────
+function _renderCdmFinancials(symbol, data) {
+    const el = document.getElementById('cdm-financials');
+    const allFinancialRows = data.financials || [];
+    const quarterlyRows = allFinancialRows.filter(r => {
+        const quarter = (r.quarter || '').trim();
+        const reportingType = (r.reporting_type || '').toLowerCase();
+        return quarter || reportingType.includes('quarter');
+    });
+    const financialRows = quarterlyRows.length ? quarterlyRows : allFinancialRows;
+
+    if (!financialRows.length) {
+        el.innerHTML = '<div class="cdm-no-data">No financial results data available yet.</div>';
+        return;
+    }
+    el.innerHTML = '';
+
+    const defaultRange = financialRows.length > 12 ? '12' : financialRows.length > 8 ? '8' : 'all';
+    const toolbar = document.createElement('div');
+    toolbar.className = 'cdm-financial-toolbar';
+    toolbar.innerHTML = `
+        <div class="cdm-section-title">Quarterly Details</div>
+        <div class="cdm-range-toggle" role="tablist" aria-label="Financial history range">
+            <button type="button" class="cdm-range-btn" data-range="8">8Q</button>
+            <button type="button" class="cdm-range-btn" data-range="12">12Q</button>
+            <button type="button" class="cdm-range-btn" data-range="all">All</button>
+        </div>`;
+    el.appendChild(toolbar);
+
+    const chartsHost = document.createElement('div');
+    const tableHost = document.createElement('div');
+    el.appendChild(chartsHost);
+    el.appendChild(tableHost);
+
+    function getVisibleRows(range) {
+        if (range === 'all') return financialRows.slice();
+        const maxRows = parseInt(range, 10);
+        if (Number.isNaN(maxRows)) return financialRows.slice();
+        return financialRows.slice(0, maxRows);
+    }
+
+    function renderRange(range) {
+        const visibleRows = getVisibleRows(range);
+        const chartRows = visibleRows.slice().reverse();
+        const labels = chartRows.map(r => (r.quarter || '') + ' ' + (r.fiscal_year || r.period_end || ''));
+        const revenues = chartRows.map(r => r.revenue);
+        const profits = chartRows.map(r => r.net_profit);
+        const epsList = chartRows.map(r => r.eps);
+
+        toolbar.querySelectorAll('.cdm-range-btn').forEach(btn => {
+            btn.classList.toggle('active', btn.dataset.range === range);
+        });
+
+        chartsHost.innerHTML = `
+            <div class="cdm-charts-row">
+                <div class="cdm-chart-wrap">
+                    <div class="cdm-chart-title">Revenue &amp; Net Profit (${range === 'all' ? visibleRows.length : range})</div>
+                    <canvas id="cdmFinRevChart"></canvas>
+                </div>
+                <div class="cdm-chart-wrap">
+                    <div class="cdm-chart-title">EPS Trend (${range === 'all' ? visibleRows.length : range})</div>
+                    <canvas id="cdmFinEpsChart"></canvas>
+                </div>
+            </div>`;
+
+        _destroyCdmChart('finRev');
+        _cdmCharts['finRev'] = new Chart(document.getElementById('cdmFinRevChart').getContext('2d'), {
+            type: 'bar',
+            data: {
+                labels,
+                datasets: [
+                    { label: 'Revenue', data: revenues, backgroundColor: 'rgba(59,130,246,0.6)', borderColor: '#3b82f6', borderWidth: 1 },
+                    { label: 'Net Profit', data: profits, backgroundColor: 'rgba(16,185,129,0.6)', borderColor: '#10b981', borderWidth: 1 },
+                ]
+            },
+            options: {
+                responsive: true,
+                plugins: { legend: { labels: { color: '#94a3b8', font: { size: 11 } } } },
+                scales: {
+                    x: { ticks: { color: '#64748b', font: { size: 10 } }, grid: { color: '#1e293b' } },
+                    y: { ticks: { color: '#64748b', font: { size: 10 } }, grid: { color: '#1e293b' } },
+                }
+            }
+        });
+
+        _destroyCdmChart('finEps');
+        _cdmCharts['finEps'] = new Chart(document.getElementById('cdmFinEpsChart').getContext('2d'), {
+            type: 'line',
+            data: {
+                labels,
+                datasets: [{
+                    label: 'EPS', data: epsList, borderColor: '#f59e0b',
+                    backgroundColor: 'rgba(245,158,11,0.1)', borderWidth: 2,
+                    pointRadius: 4, fill: true, tension: 0.3,
+                }]
+            },
+            options: {
+                responsive: true,
+                plugins: { legend: { labels: { color: '#94a3b8', font: { size: 11 } } } },
+                scales: {
+                    x: { ticks: { color: '#64748b', font: { size: 10 } }, grid: { color: '#1e293b' } },
+                    y: { ticks: { color: '#64748b', font: { size: 10 } }, grid: { color: '#1e293b' } },
+                }
+            }
+        });
+
+        tableHost.innerHTML = `<div class="cdm-table-wrap"><table class="cdm-table">
+            <thead><tr>
+                <th>Period</th><th>Type</th>
+                <th class="cdm-num">Revenue (Cr)</th><th class="cdm-num">Net Profit (Cr)</th>
+                <th class="cdm-num">EPS</th><th class="cdm-num">Op Margin%</th>
+                <th class="cdm-num">Net Margin%</th><th class="cdm-num">ROE%</th>
+                <th class="cdm-num">D/E</th>
+            </tr></thead>
+            <tbody>${visibleRows.map(r => `<tr>
+                <td>${escapeHtml(r.period_end || '')}</td>
+                <td>${escapeHtml((r.quarter || '') + ' ' + (r.reporting_type || ''))}</td>
+                <td class="cdm-num">${_cdmFmt(r.revenue, 2)}</td>
+                <td class="cdm-num ${r.net_profit >= 0 ? 'cdm-pos' : 'cdm-neg'}">${_cdmFmt(r.net_profit, 2)}</td>
+                <td class="cdm-num">${_cdmFmt(r.eps, 2)}</td>
+                <td class="cdm-num">${_cdmFmt(r.operating_margin)}%</td>
+                <td class="cdm-num">${_cdmFmt(r.net_margin)}%</td>
+                <td class="cdm-num">${_cdmFmt(r.roe)}%</td>
+                <td class="cdm-num">${_cdmFmt(r.debt_to_equity, 2)}</td>
+            </tr>`).join('')}</tbody>
+        </table></div>`;
+    }
+
+    toolbar.querySelectorAll('.cdm-range-btn').forEach(btn => {
+        btn.addEventListener('click', () => renderRange(btn.dataset.range || 'all'));
+    });
+
+    renderRange(defaultRange);
+
+    // Annual CAGR data if available
+    const annual = data.annual || [];
+    if (annual.length) {
+        const annDiv = document.createElement('div');
+        annDiv.innerHTML = `<div class="cdm-section-title">Annual Performance</div>
+        <div class="cdm-table-wrap"><table class="cdm-table">
+            <thead><tr>
+                <th>FY</th>
+                <th class="cdm-num">Revenue (Cr)</th><th class="cdm-num">Rev CAGR 3yr%</th>
+                <th class="cdm-num">Profit (Cr)</th><th class="cdm-num">Profit CAGR 3yr%</th>
+                <th class="cdm-num">EPS</th><th class="cdm-num">Div/Share</th>
+            </tr></thead>
+            <tbody>${annual.map(r => `<tr>
+                <td>${escapeHtml(String(r.fiscal_year || ''))}</td>
+                <td class="cdm-num">${_cdmFmt(r.revenue, 2)}</td>
+                <td class="cdm-num ${_cdmColor(r.revenue_cagr_3yr)}">${_cdmPct(r.revenue_cagr_3yr)}</td>
+                <td class="cdm-num">${_cdmFmt(r.profit, 2)}</td>
+                <td class="cdm-num ${_cdmColor(r.profit_cagr_3yr)}">${_cdmPct(r.profit_cagr_3yr)}</td>
+                <td class="cdm-num">${_cdmFmt(r.eps, 2)}</td>
+                <td class="cdm-num">${r.dividend_per_share ? '₹' + _cdmFmt(r.dividend_per_share, 2) : '—'}</td>
+            </tr>`).join('')}</tbody>
+        </table></div>`;
+        el.appendChild(annDiv);
+    }
+}
+
+// ── Holdings & Insider tab ────────────────────────────────────────────────────
+function _renderCdmHoldings(symbol, data) {
+    const el = document.getElementById('cdm-holdings');
+    el.innerHTML = '';
+
+    const snap = data.holdings_snapshot;
+    const trend = (data.holdings_trend || []).slice().reverse();
+    const insiders = data.insider_recent || [];
+
+    // Holdings snapshot donut + trend line
+    const holdingDiv = document.createElement('div');
+    holdingDiv.className = 'cdm-holdings-row';
+
+    const donutWrap = document.createElement('div');
+    donutWrap.className = 'cdm-holdings-chart-wrap';
+
+    if (snap && (snap.fii !== null || snap.dii !== null || snap.promoter !== null)) {
+        const fii = snap.fii || 0, dii = snap.dii || 0, promo = snap.promoter || 0;
+        const pub = Math.max(0, 100 - fii - dii - promo);
+        donutWrap.innerHTML = `<div class="cdm-chart-title">Shareholding Pattern</div>
+            <canvas id="cdmHoldDonut"></canvas>
+            <div class="cdm-holdings-legend">
+                <div class="cdm-legend-item"><span class="cdm-legend-dot" style="background:#3b82f6"></span>Promoter: ${_cdmFmt(promo)}%</div>
+                <div class="cdm-legend-item"><span class="cdm-legend-dot" style="background:#10b981"></span>FII: ${_cdmFmt(fii)}%</div>
+                <div class="cdm-legend-item"><span class="cdm-legend-dot" style="background:#f59e0b"></span>DII: ${_cdmFmt(dii)}%</div>
+                <div class="cdm-legend-item"><span class="cdm-legend-dot" style="background:#64748b"></span>Public: ${_cdmFmt(pub)}%</div>
+            </div>
+            <div style="font-size:0.7rem;color:#64748b;margin-top:6px">As of: ${escapeHtml(snap.as_of || '')}</div>`;
+        holdingDiv.appendChild(donutWrap);
+        el.appendChild(holdingDiv);
+
+        _destroyCdmChart('holdDonut');
+        _cdmCharts['holdDonut'] = new Chart(document.getElementById('cdmHoldDonut').getContext('2d'), {
+            type: 'doughnut',
+            data: {
+                labels: ['Promoter', 'FII', 'DII', 'Public'],
+                datasets: [{ data: [promo, fii, dii, pub], backgroundColor: ['#3b82f6','#10b981','#f59e0b','#475569'], borderWidth: 0 }]
+            },
+            options: {
+                responsive: true,
+                plugins: {
+                    legend: { display: false },
+                    tooltip: { callbacks: { label: ctx => ctx.label + ': ' + ctx.parsed.toFixed(1) + '%' } },
+                }
+            }
+        });
+    } else {
+        donutWrap.innerHTML = '<div class="cdm-no-data">No shareholding data available.</div>';
+        holdingDiv.appendChild(donutWrap);
+        el.appendChild(holdingDiv);
+    }
+
+    // FII trend chart
+    if (trend.length > 1) {
+        const trendWrap = document.createElement('div');
+        trendWrap.className = 'cdm-chart-wrap';
+        trendWrap.style.marginTop = '14px';
+        trendWrap.innerHTML = '<div class="cdm-chart-title">FII Holding Trend (last 90 days)</div><canvas id="cdmFiiTrend"></canvas>';
+        el.appendChild(trendWrap);
+
+        _destroyCdmChart('fiiTrend');
+        _cdmCharts['fiiTrend'] = new Chart(document.getElementById('cdmFiiTrend').getContext('2d'), {
+            type: 'line',
+            data: {
+                labels: trend.map(r => r.date ? r.date.slice(5) : ''),
+                datasets: [{ label: 'FII %', data: trend.map(r => r.fii), borderColor: '#10b981', backgroundColor: 'rgba(16,185,129,0.08)', borderWidth: 2, pointRadius: 2, fill: true, tension: 0.3 }]
+            },
+            options: {
+                responsive: true,
+                plugins: { legend: { display: false } },
+                scales: {
+                    x: { ticks: { color: '#64748b', font: { size: 10 }, maxRotation: 45 }, grid: { color: '#1e293b' } },
+                    y: { ticks: { color: '#64748b', font: { size: 10 } }, grid: { color: '#1e293b' } },
+                }
+            }
+        });
+    }
+
+    // Insider trades table
+    const insiderDiv = document.createElement('div');
+    if (insiders.length) {
+        insiderDiv.innerHTML = `<div class="cdm-section-title">Recent Insider Activity</div>
+        <div class="cdm-table-wrap"><table class="cdm-table">
+            <thead><tr>
+                <th>Date</th><th>Title</th>
+                <th class="cdm-num">Buys</th><th class="cdm-num">Buy Value</th>
+                <th class="cdm-num">Sells</th><th class="cdm-num">Sell Value</th>
+            </tr></thead>
+            <tbody>${insiders.map(r => `<tr>
+                <td style="white-space:nowrap">${escapeHtml(r.date || '')}</td>
+                <td style="max-width:300px;overflow:hidden;text-overflow:ellipsis">${escapeHtml(r.title || '')}</td>
+                <td class="cdm-num cdm-pos">${r.buys || 0}</td>
+                <td class="cdm-num">${r.buy_value ? _cdmFmtCr(r.buy_value) : '—'}</td>
+                <td class="cdm-num cdm-neg">${r.sells || 0}</td>
+                <td class="cdm-num">${r.sell_value ? _cdmFmtCr(r.sell_value) : '—'}</td>
+            </tr>`).join('')}</tbody>
+        </table></div>`;
+    } else {
+        insiderDiv.innerHTML = '<div class="cdm-section-title">Insider Activity</div><div class="cdm-no-data">No insider trading activity recorded.</div>';
+    }
+    el.appendChild(insiderDiv);
+}
+
+// ── Dividends tab ─────────────────────────────────────────────────────────────
+function _renderCdmDividends(symbol, data) {
+    const el = document.getElementById('cdm-dividends');
+    el.innerHTML = '';
+
+    const divAnnual = data.dividends_annual || [];
+    const divSnap   = data.dividends || [];
+
+    if (!divAnnual.length && !divSnap.length) {
+        el.innerHTML = '<div class="cdm-no-data">No dividend data recorded for this company.</div>';
+        return;
+    }
+
+    // Annual DPS chart
+    if (divAnnual.length > 1) {
+        const annRev = divAnnual.slice().reverse();
+        const chartWrap = document.createElement('div');
+        chartWrap.className = 'cdm-chart-wrap';
+        chartWrap.innerHTML = '<div class="cdm-chart-title">Dividend Per Share History (Annual)</div><canvas id="cdmDivChart"></canvas>';
+        el.appendChild(chartWrap);
+
+        _destroyCdmChart('divChart');
+        _cdmCharts['divChart'] = new Chart(document.getElementById('cdmDivChart').getContext('2d'), {
+            type: 'bar',
+            data: {
+                labels: annRev.map(r => 'FY' + r.fiscal_year),
+                datasets: [{ label: '₹ per share', data: annRev.map(r => r.dps), backgroundColor: 'rgba(139,92,246,0.6)', borderColor: '#8b5cf6', borderWidth: 1 }]
+            },
+            options: {
+                responsive: true,
+                plugins: { legend: { labels: { color: '#94a3b8' } } },
+                scales: {
+                    x: { ticks: { color: '#64748b', font: { size: 10 } }, grid: { color: '#1e293b' } },
+                    y: { ticks: { color: '#64748b', font: { size: 10 } }, grid: { color: '#1e293b' } },
+                }
+            }
+        });
+    }
+
+    if (divAnnual.length) {
+        const annDiv = document.createElement('div');
+        annDiv.innerHTML = `<div class="cdm-section-title">Annual Dividend Per Share</div>
+        <div class="cdm-table-wrap"><table class="cdm-table">
+            <thead><tr><th>Fiscal Year</th><th class="cdm-num">DPS (₹)</th></tr></thead>
+            <tbody>${divAnnual.map(r => `<tr><td>FY${r.fiscal_year}</td><td class="cdm-num">₹${_cdmFmt(r.dps, 2)}</td></tr>`).join('')}</tbody>
+        </table></div>`;
+        el.appendChild(annDiv);
+    }
+
+    if (divSnap.length) {
+        const snapDiv = document.createElement('div');
+        snapDiv.innerHTML = `<div class="cdm-section-title">Dividend Announcements</div>
+        <div class="cdm-table-wrap"><table class="cdm-table">
+            <thead><tr><th>Date</th><th>Title</th><th class="cdm-num">Amount</th><th>Ex-Date</th></tr></thead>
+            <tbody>${divSnap.map(r => `<tr>
+                <td style="white-space:nowrap">${escapeHtml(r.date || '')}</td>
+                <td>
+                    <div>${escapeHtml(r.title || '')}</div>
+                    ${r.corporate_action ? `<div class="cdm-inline-subnote">${escapeHtml(r.corporate_action)}</div>` : ''}
+                </td>
+                <td class="cdm-num">${r.amount ? '₹' + _cdmFmt(r.amount, 2) : '—'}</td>
+                <td>
+                    <div>${escapeHtml(r.ex_date || '—')}</div>
+                    ${r.ex_date_added_later ? '<div class="cdm-inline-note">Ex-date added later</div>' : ''}
+                </td>
+            </tr>`).join('')}</tbody>
+        </table></div>`;
+        el.appendChild(snapDiv);
+    }
+}
+
+// ── Filings tab ───────────────────────────────────────────────────────────────
+function _renderCdmFilings(symbol, data) {
+    const el = document.getElementById('cdm-filings');
+    el.innerHTML = '<div class="cdm-loading">Loading filings…</div>';
+
+    fetch('/api/entries/' + encodeURIComponent(symbol))
+        .then(r => r.json())
+        .then(entries => {
+            if (!Array.isArray(entries) || !entries.length) {
+                el.innerHTML = '<div class="cdm-no-data">No filings found for this symbol.</div>';
+                return;
+            }
+            el.innerHTML = `<div class="cdm-section-title">Recent Filings (${entries.length})</div>
+            <div>${entries.map(e => {
+                const scoreColor = e.filing_score >= 5 ? '#34d399' : e.filing_score >= 2 ? '#f59e0b' : '#64748b';
+                return `<div class="cdm-filing-item">
+                    <div class="cdm-filing-title">
+                        ${e.link ? `<a href="${escapeHtml(e.link)}" target="_blank" rel="noopener noreferrer">${escapeHtml(e.title || 'Filing')}</a>` : escapeHtml(e.title || 'Filing')}
+                    </div>
+                    <div class="cdm-filing-meta">
+                        <span>${escapeHtml(e.fetch_time || e.pub_date || '')}</span>
+                        ${e.filing_category ? `<span style="color:#94a3b8">${escapeHtml(e.filing_category)}</span>` : ''}
+                        ${e.filing_score ? `<span style="color:${scoreColor}">Score: ${e.filing_score}</span>` : ''}
+                        ${e.corporate_action ? `<span style="color:#a78bfa">${escapeHtml(e.corporate_action)}</span>` : ''}
+                    </div>
+                </div>`;
+            }).join('')}</div>`;
+        })
+        .catch(() => {
+            el.innerHTML = '<div class="cdm-no-data">Could not load filings.</div>';
+        });
+}
+
+// ── Wire up CDM sub-tabs and close handlers (after DOM ready) ─────────────────
+document.addEventListener('DOMContentLoaded', () => {
+    const overlay = document.getElementById('companyDetailModal');
+
+    // Close button
+    document.getElementById('cdmClose').addEventListener('click', closeCompanyDetailModal);
+
+    // Click outside modal box closes it
+    overlay.addEventListener('click', e => {
+        if (e.target === overlay) closeCompanyDetailModal();
+    });
+
+    // Escape key
+    document.addEventListener('keydown', e => {
+        if (e.key === 'Escape' && overlay.style.display !== 'none') closeCompanyDetailModal();
+    });
+
+    // Sub-tab switching
+    document.getElementById('cdmTabs').addEventListener('click', e => {
+        const btn = e.target.closest('.cdm-tab-btn');
+        if (!btn) return;
+        const tab = btn.dataset.tab;
+
+        document.querySelectorAll('.cdm-tab-btn').forEach(b => b.classList.remove('active'));
+        btn.classList.add('active');
+        document.querySelectorAll('.cdm-section').forEach(s => s.classList.remove('active'));
+        document.getElementById('cdm-' + tab).classList.add('active');
+
+        // Lazy-render tab content using cached data
+        const symbol = document.getElementById('cdmSymbol').textContent;
+        const cached = _cdmCache[symbol];
+        if (!cached) return;
+
+        const sectionEl = document.getElementById('cdm-' + tab);
+        if (sectionEl.innerHTML.trim() === '') {
+            if (tab === 'financials') _renderCdmFinancials(symbol, cached);
+            else if (tab === 'holdings') _renderCdmHoldings(symbol, cached);
+            else if (tab === 'dividends') _renderCdmDividends(symbol, cached);
+            else if (tab === 'filings') _renderCdmFilings(symbol, cached);
+        }
+    });
+});
+
+// ─────────────────────────────────────────────────────────────────────────────
 // Wire clear button for Alerts tab
 document.addEventListener('DOMContentLoaded', () => {
     const clearBtn = document.getElementById('clearNotifHistoryBtn');

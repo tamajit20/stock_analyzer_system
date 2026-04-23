@@ -68,6 +68,18 @@
 			"type": "shell",
 			"command": "docker ps --filter name=stock_dashboard",
 			"isBackground": false
+		},
+		{
+			"label": "Check Dashboard Logs",
+			"type": "shell",
+			"command": "docker",
+			"args": [
+				"logs",
+				"stock_dashboard",
+				"--tail",
+				"120"
+			],
+			"isBackground": false
 		}
 	]
 }
