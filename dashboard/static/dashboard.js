@@ -12,6 +12,7 @@ const TAB_TO_TABLE = {
     'files':          'files',
     'file-issues':    'fileIssues',
     'alerts':         null,  // handled separately by updateAlerts()
+    'jobs':           null,  // handled separately by loadJobStatus()
 };
 
 let activeTab = 'entries';  // matches the default active tab-btn in HTML
@@ -30,7 +31,9 @@ const API = {
     fileIssues: '/api/file-issues',
     actionFeed: '/api/action-feed',
     dividendCalendar: '/api/dividend-calendar',
-    sectorSummary: '/api/sector-summary'
+    sectorSummary: '/api/sector-summary',
+    jobStatus: '/api/job-status',
+    triggerJob: '/api/trigger',
 };
 
 // Pagination state for each table
@@ -121,6 +124,7 @@ document.addEventListener('DOMContentLoaded', () => {
             const tableKey = TAB_TO_TABLE[activeTab];
             if (tableKey) updateTableData(tableKey);
             else if (activeTab === 'alerts') updateAlerts();
+            else if (activeTab === 'jobs') loadJobStatus();
         });
     });
 
@@ -152,6 +156,8 @@ document.addEventListener('DOMContentLoaded', () => {
                 updateTableData(tableKey);
             } else if (activeTab === 'alerts') {
                 updateAlerts();
+            } else if (activeTab === 'jobs') {
+                loadJobStatus();
             }
             updateHealth();
             updateStats();
@@ -349,7 +355,7 @@ async function updateAll() {
         const activeTableKey = TAB_TO_TABLE[activeTab];
         const tabRefresh = (activeTableKey && !searchState[activeTableKey])
             ? [updateTableData(activeTableKey)]
-            : (activeTab === 'alerts' ? [updateAlerts()] : []);
+            : (activeTab === 'alerts' ? [updateAlerts()] : (activeTab === 'jobs' ? [loadJobStatus()] : []));
 
         await Promise.all([...always, ...tabRefresh]);
         updateLastUpdate();
@@ -1235,6 +1241,122 @@ function formatDate(dateStr) {
 }
 
 console.log('Dashboard initialized - updating every 10 seconds');
+
+// ─────────────────────────────────────────────────────────────────────────────
+// JOBS STATUS PAGE
+// ─────────────────────────────────────────────────────────────────────────────
+
+let _jobsAutoRefreshTimer = null;
+
+const JOB_STATUS_META = {
+    HEALTHY: { label: 'Healthy',  cls: 'job-status-healthy'  },
+    WARNING: { label: 'Warning',  cls: 'job-status-warning'  },
+    ERROR:   { label: 'Error',    cls: 'job-status-error'    },
+    RUNNING: { label: 'Running',  cls: 'job-status-running'  },
+    QUEUED:  { label: 'Queued',   cls: 'job-status-queued'   },
+    NEVER:   { label: 'Never Run',cls: 'job-status-never'    },
+};
+
+async function loadJobStatus() {
+    const grid = document.getElementById('jobsGrid');
+    if (!grid) return;
+    try {
+        const resp = await fetch(API.jobStatus);
+        const data = await resp.json();
+        if (data.error) { grid.innerHTML = `<div class="loading">Error: ${escapeHtml(data.error)}</div>`; return; }
+
+        grid.innerHTML = (data.jobs || []).map(job => {
+            const sm = JOB_STATUS_META[job.status] || JOB_STATUS_META.NEVER;
+            const isActive = job.status === 'RUNNING' || job.status === 'QUEUED';
+            const triggerBtn = `<button class="job-trigger-btn" ${isActive ? 'disabled' : ''}
+                onclick="triggerJob('${escapeHtml(job.job_id)}')"
+                title="${isActive ? 'Job is already ' + job.status.toLowerCase() : 'Trigger now'}">
+                ${job.status === 'RUNNING' ? '<span class="job-spinner"></span> Running...'
+                  : job.status === 'QUEUED' ? '&#x23F3; Queued'
+                  : '&#x25B6; Trigger'}
+            </button>`;
+
+            // Warning/Error reason banner
+            const reasonBanner = (job.warning_reason && (job.status === 'WARNING' || job.status === 'ERROR'))
+                ? `<div class="job-warning-reason ${job.status === 'ERROR' ? 'job-warning-reason--error' : ''}">\u26A0 ${escapeHtml(job.warning_reason)}</div>` : '';
+
+            // Only show rows that have real values; merge start/end/duration into one row
+            const timingRow = (job.last_exec_started || job.last_exec_ended || job.last_exec_duration)
+                ? `<div class="job-meta-row">
+                    <span class="job-meta-label">Execution</span>
+                    <span class="job-meta-timing">
+                        ${job.last_exec_duration ? `<span class="job-duration-badge">${escapeHtml(job.last_exec_duration)}</span>` : ''}
+                        ${job.last_exec_ended ? escapeHtml(job.last_exec_ended) : (job.last_exec_started ? escapeHtml(job.last_exec_started) : '')}
+                    </span>
+                   </div>` : '';
+
+            const metricRow = job.metric
+                ? `<div class="job-meta-row"><span class="job-meta-label">Result</span><span>${escapeHtml(job.metric)}</span></div>` : '';
+
+            return `<div class="job-card${job.status === 'ERROR' ? ' job-card--error' : job.status === 'WARNING' ? ' job-card--warning' : ''}">
+                <div class="job-card-header">
+                    <span class="job-icon">${escapeHtml(job.icon)}</span>
+                    <div class="job-title-block">
+                        <div class="job-name">${escapeHtml(job.name)}</div>
+                        <div class="job-schedule-badge">${escapeHtml(job.schedule)}</div>
+                    </div>
+                    <span class="job-status-pill ${sm.cls}">${sm.label}</span>
+                </div>
+                ${reasonBanner}
+                <div class="job-description">${escapeHtml(job.description)}</div>
+                <div class="job-meta-section">
+                    <div class="job-meta-row"><span class="job-meta-label">Last run</span><span>${escapeHtml(job.last_run || '—')}</span></div>
+                    ${timingRow}
+                    ${metricRow}
+                    <div class="job-meta-row"><span class="job-meta-label">Next expected</span><span>${escapeHtml(job.next_run || '—')}</span></div>
+                </div>
+                <div class="job-card-footer">${triggerBtn}</div>
+            </div>`;
+        }).join('');
+
+        const ts = document.getElementById('jobsLastRefreshed');
+        if (ts) ts.textContent = `Updated: ${data.generated_at || ''}`;
+    } catch (e) {
+        if (grid) grid.innerHTML = `<div class="loading">Failed to load: ${escapeHtml(String(e))}</div>`;
+    }
+}
+
+async function triggerJob(jobId) {
+    try {
+        const resp = await fetch(`${API.triggerJob}/${encodeURIComponent(jobId)}`, { method: 'POST' });
+        const data = await resp.json();
+        if (resp.ok) {
+            showToast(`Job queued: ${jobId}`, 'success');
+            setTimeout(loadJobStatus, 800);
+        } else {
+            showToast(data.error || 'Failed to trigger job', 'error');
+        }
+    } catch (e) {
+        showToast('Network error triggering job', 'error');
+    }
+}
+
+function showToast(msg, type) {
+    let container = document.getElementById('toastContainer');
+    if (!container) {
+        container = document.createElement('div');
+        container.id = 'toastContainer';
+        container.style.cssText = 'position:fixed;top:20px;right:20px;z-index:9999;display:flex;flex-direction:column;gap:8px;';
+        document.body.appendChild(container);
+    }
+    const toast = document.createElement('div');
+    toast.className = `job-toast job-toast-${type}`;
+    toast.textContent = msg;
+    container.appendChild(toast);
+    setTimeout(() => toast.remove(), 3500);
+}
+
+// Auto-refresh jobs tab every 15 s when it is active
+document.addEventListener('DOMContentLoaded', () => {
+    setInterval(() => {
+        if (activeTab === 'jobs') loadJobStatus();
+    }, 15000);
+});
 
 // Rating badge helper
 function ratingBadge(score, label) {

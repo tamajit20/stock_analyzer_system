@@ -171,6 +171,185 @@ def ensure_notifications_table():
     except Exception as e:
         logger.error(f"Error ensuring notification_history table: {e}")
 
+def ensure_job_tables():
+    """Create/migrate single job tracking table."""
+    try:
+        conn = get_db_connection()
+        cursor = conn.cursor()
+        cursor.execute("""
+            IF NOT EXISTS (SELECT * FROM sys.tables WHERE name = 'job_last_execution')
+            CREATE TABLE job_last_execution (
+                job_id           NVARCHAR(50)  NOT NULL PRIMARY KEY,
+                last_status      NVARCHAR(20),
+                result_message   NVARCHAR(500),
+                started_at       DATETIME2,
+                completed_at     DATETIME2,
+                duration_seconds FLOAT,
+                trigger_pending  BIT NOT NULL DEFAULT 0
+            )
+        """)
+        # Add trigger_pending to existing table if missing (migration)
+        cursor.execute("""
+            IF NOT EXISTS (SELECT * FROM sys.columns
+                           WHERE object_id = OBJECT_ID('job_last_execution') AND name = 'trigger_pending')
+                ALTER TABLE job_last_execution ADD trigger_pending BIT NOT NULL DEFAULT 0
+        """)
+        # Drop legacy trigger queue table
+        cursor.execute("""
+            IF EXISTS (SELECT * FROM sys.tables WHERE name = 'job_trigger_requests')
+            DROP TABLE job_trigger_requests
+        """)
+        conn.commit()
+        conn.close()
+        logger.info("job_last_execution table ensured")
+    except Exception as e:
+        logger.error(f"Error ensuring job tables: {e}")
+
+# ---------------------------------------------------------------------------
+# Job metadata — descriptions, schedule labels, health thresholds
+# ---------------------------------------------------------------------------
+_JOB_META = {
+    'sync_cycle': {
+        'name': 'Sync Cycle',
+        'icon': '🔄',
+        'schedule': 'Every 5 minutes',
+        'description': 'Downloads RSS feeds from NSE/BSE, parses filing documents, deduplicates records, stores snapshots to the database, and scores buy/sell signals for all active stocks.',
+        'healthy_min': 10, 'warning_min': 20,
+    },
+    'signal_scoring': {
+        'name': 'Signal Scoring',
+        'icon': '📊',
+        'schedule': 'Every 15 minutes',
+        'description': 'Scores all active symbols using insider trading activity, FII holdings, financial metrics, and governance quality. Writes results to signal_history.',
+        'healthy_min': 20, 'warning_min': 45,
+    },
+    'daily_pipeline': {
+        'name': 'Daily Pipeline',
+        'icon': '📅',
+        'schedule': 'Daily at 1:00 AM',
+        'description': "Rolls up yesterday's raw 5-min snapshots into one aggregated row per stock per day in archive_daily. Enforces 7-day retention on raw snapshot data.",
+        'healthy_min': 1440, 'warning_min': 2880,
+    },
+    'weekly_pipeline': {
+        'name': 'Weekly Pipeline',
+        'icon': '📆',
+        'schedule': 'Sunday at 2:00 AM',
+        'description': 'Aggregates daily data into weekly summaries. Computes trend direction (UP/DOWN/FLAT), insider momentum, and FII direction for each stock.',
+        'healthy_min': 11520, 'warning_min': 20160,
+    },
+    'quarterly_pipeline': {
+        'name': 'Quarterly Pipeline',
+        'icon': '🗓',
+        'schedule': '1st Jan/Apr/Jul/Oct at 3:00 AM',
+        'description': 'Rolls up weekly data into quarterly records using the Indian fiscal year (Q1=Apr-Jun, Q2=Jul-Sep, Q3=Oct-Dec, Q4=Jan-Mar). Calculates QoQ and YoY growth.',
+        'healthy_min': 136800, 'warning_min': 999999,
+    },
+    'annual_pipeline': {
+        'name': 'Annual Pipeline',
+        'icon': '📈',
+        'schedule': 'April 1st at 4:00 AM',
+        'description': 'Aggregates all 4 quarters into one annual record per stock. Calculates 3-year CAGR for revenue and profit. Runs once per year after Indian FY ends (March 31).',
+        'healthy_min': 532800, 'warning_min': 999999,
+    },
+    'weekly_cleanup': {
+        'name': 'Weekly Cleanup',
+        'icon': '🧹',
+        'schedule': 'Sunday at 5:00 AM',
+        'description': 'Deletes stale data beyond retention limits: raw snapshots older than 7 days, daily archives older than 90 days, and weekly archives older than 180 days.',
+        'healthy_min': 11520, 'warning_min': 20160,
+    },
+    'hourly_healthcheck': {
+        'name': 'Hourly Health Check',
+        'icon': '❤',
+        'schedule': 'Every 1 hour',
+        'description': 'Verifies database connectivity, checks for stuck or overdue jobs, and logs system resource usage. Runs continuously in the background.',
+        'healthy_min': 75, 'warning_min': 150,
+    },
+    'sector_refresh': {
+        'name': 'Sector Data Refresh',
+        'icon': '🏭',
+        'schedule': 'Daily at 6:00 AM',
+        'description': 'Downloads the latest NIFTY 500 equity list CSV from NSE and refreshes sector, industry, and face-value data across all symbols in company_master.',
+        'healthy_min': 1500, 'warning_min': 2880,
+    },
+}
+
+def _query_job_last_run(conn, job_id):
+    """Return (last_run_datetime, metric_str) for a job derived from data tables."""
+    cursor = conn.cursor()
+    try:
+        if job_id == 'sync_cycle':
+            cursor.execute("SELECT MAX(fetch_timestamp) AS ts, COUNT(*) AS cnt FROM raw_5min_snapshots")
+            row = cursor.fetchone()
+            return (row[0], f"{row[1]:,} total snapshots") if row and row[0] else (None, "No data yet")
+        elif job_id == 'signal_scoring':
+            cursor.execute("SELECT MAX(signal_time) AS ts, COUNT(DISTINCT symbol) AS cnt FROM signal_history")
+            row = cursor.fetchone()
+            return (row[0], f"{row[1]:,} symbols scored") if row and row[0] else (None, "No data yet")
+        elif job_id == 'daily_pipeline':
+            cursor.execute("SELECT MAX(date) AS ts, COUNT(DISTINCT symbol) AS cnt FROM archive_daily")
+            row = cursor.fetchone()
+            if row and row[0]:
+                dt = datetime.combine(row[0], datetime.min.time()) if hasattr(row[0], 'year') and not isinstance(row[0], datetime) else row[0]
+                return (dt, f"{row[1]:,} symbols")
+            return (None, "No data yet")
+        elif job_id == 'weekly_pipeline':
+            cursor.execute("SELECT MAX(week_end) AS ts, COUNT(DISTINCT symbol) AS cnt FROM archive_weekly")
+            row = cursor.fetchone()
+            if row and row[0]:
+                dt = datetime.combine(row[0], datetime.min.time()) if hasattr(row[0], 'year') and not isinstance(row[0], datetime) else row[0]
+                return (dt, f"{row[1]:,} symbols")
+            return (None, "No data yet")
+        elif job_id == 'quarterly_pipeline':
+            cursor.execute("SELECT MAX(quarter_end) AS ts, COUNT(DISTINCT symbol) AS cnt FROM archive_quarterly")
+            row = cursor.fetchone()
+            if row and row[0]:
+                dt = datetime.combine(row[0], datetime.min.time()) if hasattr(row[0], 'year') and not isinstance(row[0], datetime) else row[0]
+                return (dt, f"{row[1]:,} symbols")
+            return (None, "Never run yet")
+        elif job_id == 'annual_pipeline':
+            cursor.execute("SELECT MAX(archived_date) AS ts, COUNT(DISTINCT symbol) AS cnt FROM archive_annual")
+            row = cursor.fetchone()
+            return (row[0], f"{row[1]:,} symbols") if row and row[0] else (None, "Never run yet")
+        elif job_id == 'weekly_cleanup':
+            # Cleanup ran if the oldest daily data is within retention window
+            cursor.execute("SELECT MIN(date) AS oldest, COUNT(DISTINCT symbol) AS cnt FROM archive_daily")
+            row = cursor.fetchone()
+            if row and row[0]:
+                dt = datetime.combine(row[0], datetime.min.time()) if hasattr(row[0], 'year') and not isinstance(row[0], datetime) else row[0]
+                return (dt, f"Oldest daily: {row[0]}")
+            return (None, "No data yet")
+        elif job_id == 'hourly_healthcheck':
+            # Derive from signal_history recent activity as a proxy
+            cursor.execute("SELECT SYSDATETIME() AS ts")
+            row = cursor.fetchone()
+            return (row[0], "DB responsive") if row else (None, "DB check failed")
+        elif job_id == 'sector_refresh':
+            cursor.execute("SELECT MAX(updated_at) AS ts, COUNT(*) AS cnt FROM company_master")
+            row = cursor.fetchone()
+            return (row[0], f"{row[1]:,} companies") if row and row[0] else (None, "No data yet")
+    except Exception as e:
+        logger.debug(f"_query_job_last_run({job_id}): {e}")
+    return (None, "Query failed")
+
+def _calc_job_status(last_run_dt, healthy_min, warning_min, trigger_status):
+    """Return status string: RUNNING, QUEUED, HEALTHY, WARNING, ERROR, or NEVER."""
+    if trigger_status in ('RUNNING',):
+        return 'RUNNING'
+    if trigger_status in ('PENDING',):
+        return 'QUEUED'
+    if last_run_dt is None:
+        return 'NEVER'
+    now = datetime.now(IST_TZ).replace(tzinfo=None)
+    if isinstance(last_run_dt, datetime) and last_run_dt.tzinfo is not None:
+        last_run_dt = last_run_dt.astimezone(IST_TZ).replace(tzinfo=None)
+    age_minutes = (now - last_run_dt).total_seconds() / 60
+    if age_minutes <= healthy_min:
+        return 'HEALTHY'
+    if age_minutes <= warning_min:
+        return 'WARNING'
+    return 'ERROR'
+
 def get_db_connection():
     """Get SQL Server database connection"""
     server = DATABASE_CONFIG.get("server", r"TAMAJITLAPTOP\SQLEXPRESS")
@@ -1758,7 +1937,161 @@ def api_active_signals():
 
 
 # ============================================================================
-# ERROR HANDLERS
+# JOB STATUS  &  MANUAL TRIGGER  API
+# ============================================================================
+
+@app.route('/api/job-status')
+def api_job_status():
+    """Return live status for all 9 scheduler jobs — entirely DB-driven."""
+    try:
+        conn = get_db_connection()
+        cursor = conn.cursor()
+
+        # Single source of truth: job_last_execution
+        cursor.execute("""
+            SELECT job_id, last_status, result_message,
+                   started_at, completed_at, duration_seconds, trigger_pending
+            FROM job_last_execution
+        """)
+        exec_rows = {}
+        for r in cursor.fetchall():
+            exec_rows[r[0]] = {
+                'last_status':      r[1],
+                'result_message':   r[2],
+                'started_at':       r[3],
+                'completed_at':     r[4],
+                'duration_seconds': r[5],
+                'trigger_pending':  r[6],
+            }
+        conn.close()
+
+        now_ist = datetime.now(IST_TZ).replace(tzinfo=None)
+        jobs = []
+        for job_id, meta in _JOB_META.items():
+            ex = exec_rows.get(job_id, {})
+            db_status   = ex.get('last_status') or ''
+            pending     = bool(ex.get('trigger_pending'))
+            completed_at = ex.get('completed_at')
+            started_at   = ex.get('started_at')
+            duration_sec = ex.get('duration_seconds')
+            result_msg   = ex.get('result_message') or ''
+
+            # Derive display status from DB
+            if pending:
+                status = 'QUEUED'
+            elif db_status == 'RUNNING':
+                status = 'RUNNING'
+            elif not completed_at:
+                status = 'NEVER'
+            else:
+                # Normalise timezone
+                lrd = completed_at
+                if isinstance(lrd, datetime) and lrd.tzinfo is not None:
+                    lrd = lrd.astimezone(IST_TZ).replace(tzinfo=None)
+                age_min = (now_ist - lrd).total_seconds() / 60
+                if age_min <= meta['healthy_min']:
+                    status = 'HEALTHY'
+                elif age_min <= meta['warning_min']:
+                    status = 'WARNING'
+                else:
+                    status = 'ERROR'
+
+            # Warning/error reason — fully DB-driven
+            warning_reason = ''
+            if status in ('WARNING', 'ERROR') and completed_at:
+                lrd = completed_at
+                if isinstance(lrd, datetime) and lrd.tzinfo is not None:
+                    lrd = lrd.astimezone(IST_TZ).replace(tzinfo=None)
+                age_min = (now_ist - lrd).total_seconds() / 60
+                if age_min < 60:
+                    age_str = f"{int(age_min)}m ago"
+                elif age_min < 1440:
+                    age_str = f"{age_min/60:.1f}h ago"
+                else:
+                    age_str = f"{age_min/1440:.1f}d ago"
+                warning_reason = f"Last completed {age_str} (expected every {meta['healthy_min']}m)"
+                if db_status == 'ERROR' and result_msg:
+                    warning_reason += f" — {result_msg[:80]}"
+
+            # Duration display
+            if duration_sec is not None:
+                if duration_sec < 60:
+                    dur_str = f"{duration_sec:.1f}s"
+                else:
+                    dur_str = f"{duration_sec/60:.1f}m"
+            else:
+                dur_str = ''
+
+            # Next expected run
+            next_run = None
+            if completed_at and status not in ('RUNNING', 'QUEUED', 'NEVER'):
+                lrd = completed_at
+                if isinstance(lrd, datetime) and lrd.tzinfo is not None:
+                    lrd = lrd.astimezone(IST_TZ).replace(tzinfo=None)
+                delta_map = {
+                    'sync_cycle': 5, 'signal_scoring': 15, 'hourly_healthcheck': 60,
+                    'daily_pipeline': 1440, 'weekly_pipeline': 10080, 'weekly_cleanup': 10080,
+                    'sector_refresh': 1440, 'quarterly_pipeline': None, 'annual_pipeline': None,
+                }
+                delta_min = delta_map.get(job_id)
+                if delta_min:
+                    next_run = _fmt_ist(lrd + timedelta(minutes=delta_min))
+
+            jobs.append({
+                'job_id':             job_id,
+                'name':               meta['name'],
+                'icon':               meta['icon'],
+                'schedule':           meta['schedule'],
+                'description':        meta['description'],
+                'status':             status,
+                'warning_reason':     warning_reason,
+                'last_run':           _fmt_ist(completed_at),
+                'next_run':           next_run or '—',
+                'metric':             result_msg,
+                'last_exec_status':   db_status,
+                'last_exec_result':   result_msg,
+                'last_exec_started':  _fmt_ist(started_at),
+                'last_exec_ended':    _fmt_ist(completed_at),
+                'last_exec_duration': dur_str,
+            })
+        return jsonify({'jobs': jobs, 'generated_at': _fmt_ist(now_ist)})
+    except Exception as e:
+        logger.error(f"api_job_status error: {e}")
+        return jsonify({'error': str(e), 'jobs': []}), 500
+
+
+@app.route('/api/trigger/<job_id>', methods=['POST'])
+def api_trigger_job(job_id):
+    """Queue a manual trigger for a job. 409 if already pending/running."""
+    valid_jobs = set(_JOB_META.keys())
+    if job_id not in valid_jobs:
+        return jsonify({'error': f'Unknown job: {job_id}'}), 400
+    try:
+        conn = get_db_connection()
+        cursor = conn.cursor()
+        cursor.execute(
+            "SELECT trigger_pending, last_status FROM job_last_execution WHERE job_id = ?",
+            (job_id,)
+        )
+        row = cursor.fetchone()
+        if row and (row[0] == 1 or row[1] == 'RUNNING'):
+            conn.close()
+            return jsonify({'error': 'Job already queued or running'}), 409
+        # Upsert trigger_pending=1 (creates row if job has never run)
+        cursor.execute("""
+            MERGE job_last_execution AS t
+            USING (VALUES (?)) AS s (job_id)
+            ON t.job_id = s.job_id
+            WHEN MATCHED THEN UPDATE SET trigger_pending = 1
+            WHEN NOT MATCHED THEN INSERT (job_id, trigger_pending) VALUES (s.job_id, 1);
+        """, (job_id,))
+        conn.commit()
+        conn.close()
+        logger.info(f"Manual trigger queued: {job_id}")
+        return jsonify({'status': 'queued', 'job_id': job_id})
+    except Exception as e:
+        logger.error(f"api_trigger_job error: {e}")
+        return jsonify({'error': str(e)}), 500
 # ============================================================================
 
 @app.errorhandler(404)
@@ -1777,6 +2110,7 @@ def server_error(error):
 
 if __name__ == '__main__':
     ensure_notifications_table()
+    ensure_job_tables()
     print("\n" + "="*60)
     print("Stock Analyzer - Web Dashboard")
     print("="*60)

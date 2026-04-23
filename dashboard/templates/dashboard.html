@@ -86,6 +86,7 @@
                 <button class="tab-btn" data-tab="files">Files</button>
                 <button class="tab-btn" data-tab="file-issues">File Issues</button>
                 <button class="tab-btn" data-tab="alerts">Alerts</button>
+                <button class="tab-btn" data-tab="jobs">&#x2699; Jobs</button>
             </nav>
 
         <!-- Tab Content -->
@@ -583,6 +584,20 @@
                 </div>
                 <div class="alerts-container" id="alertsContainer">
                     <div class="loading">Loading notifications...</div>
+                </div>
+            </section>
+
+            <!-- Jobs Tab -->
+            <section class="card tab-pane" id="tab-jobs">
+                <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;flex-shrink:0;">
+                    <h2 style="margin:0;">&#x2699; Scheduler Jobs</h2>
+                    <div style="display:flex;align-items:center;gap:10px;">
+                        <span id="jobsLastRefreshed" style="font-size:0.78rem;color:#9ca3af;"></span>
+                        <button class="tab-refresh-btn" id="jobsRefreshBtn" title="Refresh">&#8635; Refresh</button>
+                    </div>
+                </div>
+                <div id="jobsGrid" class="jobs-grid">
+                    <div class="loading">Loading job status...</div>
                 </div>
             </section>
             </div>

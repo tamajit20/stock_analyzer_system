@@ -23,6 +23,7 @@ from config import (
     ARCHIVE_DIR,
     SYNC_FOLDERS,
     ALERT_CONFIG,
+    SIGNAL_THRESHOLDS,
     SCHEDULER_CONFIG,
     TEST_MODE,
     RSS_FEEDS,
@@ -64,6 +65,37 @@ logger = setup_logging("stock_analyzer")
 class StockAnalyzerApp:
     """Main application class"""
 
+    def _ensure_job_tables(self):
+        """Create/migrate single job tracking table."""
+        try:
+            # Create table with trigger_pending column
+            self.db.execute("""
+                IF NOT EXISTS (SELECT * FROM sys.tables WHERE name = 'job_last_execution')
+                CREATE TABLE job_last_execution (
+                    job_id           NVARCHAR(50) NOT NULL PRIMARY KEY,
+                    last_status      NVARCHAR(20),
+                    result_message   NVARCHAR(500),
+                    started_at       DATETIME2,
+                    completed_at     DATETIME2,
+                    duration_seconds FLOAT,
+                    trigger_pending  BIT NOT NULL DEFAULT 0
+                )
+            """)
+            # Add trigger_pending to existing table if missing (migration)
+            self.db.execute("""
+                IF NOT EXISTS (SELECT * FROM sys.columns
+                               WHERE object_id = OBJECT_ID('job_last_execution') AND name = 'trigger_pending')
+                    ALTER TABLE job_last_execution ADD trigger_pending BIT NOT NULL DEFAULT 0
+            """)
+            # Drop legacy trigger queue table
+            self.db.execute("""
+                IF EXISTS (SELECT * FROM sys.tables WHERE name = 'job_trigger_requests')
+                DROP TABLE job_trigger_requests
+            """)
+            self.db.commit()
+        except Exception as e:
+            logger.warning(f"Could not ensure job tables: {e}")
+
     def __init__(self):
         """Initialize application"""
         logger.info("Initializing Stock Analyzer System v1.0")
@@ -87,6 +119,9 @@ class StockAnalyzerApp:
         if not initializer.verify_tables():
             logger.error("Database verification failed")
             sys.exit(1)
+
+        # Ensure job tracking tables exist (created here and in dashboard_server)
+        self._ensure_job_tables()
 
         # Initialize components
         self.file_sync = FileSyncEngine(self.db)
@@ -173,6 +208,68 @@ class StockAnalyzerApp:
 
         return downloaded
 
+    def _check_and_run_triggers(self):
+        """Poll job_last_execution for trigger_pending=1 rows and execute them."""
+        try:
+            rows = self.db.fetch_all(
+                "SELECT job_id FROM job_last_execution WHERE trigger_pending = 1"
+            )
+            if not rows:
+                return
+
+            job_map = {
+                'signal_scoring':     getattr(self.scheduler.background_scheduler, 'run_signal_scoring_pipeline', None),
+                'daily_pipeline':     getattr(self.scheduler.background_scheduler, 'run_daily_pipeline', None),
+                'weekly_pipeline':    getattr(self.scheduler.background_scheduler, 'run_weekly_pipeline', None),
+                'quarterly_pipeline': getattr(self.scheduler.background_scheduler, 'run_quarterly_pipeline', None),
+                'annual_pipeline':    getattr(self.scheduler.background_scheduler, 'run_annual_pipeline', None),
+                'weekly_cleanup':     getattr(self.scheduler.background_scheduler, 'cleanup_old_records', None),
+                'hourly_healthcheck': getattr(self.scheduler.background_scheduler, 'health_check', None),
+                'sector_refresh':     getattr(self.scheduler.background_scheduler, 'refresh_sector_data', None),
+                'sync_cycle':         None,  # current cycle counts as the execution
+            }
+
+            for row in rows:
+                job_id = row['job_id']
+
+                # Mark as running, clear trigger flag
+                self.db.execute(
+                    "UPDATE job_last_execution SET last_status = 'RUNNING', trigger_pending = 0 WHERE job_id = ?",
+                    (job_id,)
+                )
+                self.db.commit()
+
+                started = _now_ist()
+                try:
+                    if job_id == 'sync_cycle':
+                        result_msg = "Triggered — running as current sync cycle"
+                    elif job_id in job_map and job_map[job_id]:
+                        job_map[job_id]()
+                        result_msg = "Completed successfully"
+                    else:
+                        result_msg = f"Unknown job id: {job_id}"
+                    exec_status = 'DONE'
+                except Exception as je:
+                    result_msg = str(je)[:400]
+                    exec_status = 'ERROR'
+                    logger.error(f"Triggered job {job_id} failed: {je}")
+
+                completed = _now_ist()
+                duration = (completed - started).total_seconds()
+
+                self.db.execute("""
+                    UPDATE job_last_execution SET
+                        last_status = ?, result_message = ?,
+                        started_at = ?, completed_at = ?,
+                        duration_seconds = ?, trigger_pending = 0
+                    WHERE job_id = ?
+                """, (exec_status, result_msg, started, completed, duration, job_id))
+                self.db.commit()
+                logger.info(f"Trigger {job_id}: {exec_status} in {duration:.1f}s")
+
+        except Exception as e:
+            logger.error(f"_check_and_run_triggers failed: {e}")
+
     def run_sync_cycle(self) -> Dict:
         """Execute one complete sync cycle"""
         timer = SyncCycleTimer()
@@ -184,6 +281,9 @@ class StockAnalyzerApp:
             self.sync_cycle_count += 1
             logger.info(f"=== Starting Sync Cycle #{self.sync_cycle_count} ===")
 
+            # Process any manually triggered jobs before running the cycle
+            self._check_and_run_triggers()
+
             cycle_stats = {
                 "cycle_number": self.sync_cycle_count,
                 "start_time": _now_ist(),
@@ -192,6 +292,23 @@ class StockAnalyzerApp:
                 "signals_generated": 0,
                 "alerts_sent": 0,
             }
+
+            # Mark sync_cycle as RUNNING in DB
+            try:
+                self.db.execute("""
+                    MERGE job_last_execution AS t
+                    USING (VALUES (?, ?)) AS s (job_id, started_at)
+                    ON t.job_id = s.job_id
+                    WHEN MATCHED THEN UPDATE SET
+                        last_status = 'RUNNING', started_at = s.started_at,
+                        completed_at = NULL, duration_seconds = NULL, trigger_pending = 0
+                    WHEN NOT MATCHED THEN INSERT
+                        (job_id, last_status, started_at, trigger_pending)
+                    VALUES (s.job_id, 'RUNNING', s.started_at, 0);
+                """, ('sync_cycle', cycle_stats["start_time"]))
+                self.db.commit()
+            except Exception as _se:
+                logger.debug(f"Could not mark sync_cycle as RUNNING: {_se}")
 
             # Step 0: Download RSS feeds from URLs
             timer.mark_checkpoint("download_start")
@@ -450,15 +567,10 @@ class StockAnalyzerApp:
                         symbol
                     )
 
-                    if score > ALERT_CONFIG.get("thresholds", {}).get("buy_signal", 75):
+                    if score > SIGNAL_THRESHOLDS.get("buy_signal", 18):
                         signal_type, desc = SignalClassifier.classify_signal(
                             score,
-                            {
-                                "buy_signal": 75,
-                                "hold_signal": 50,
-                                "watch_signal": 30,
-                                "strong_signal": 85,
-                            },
+                            SIGNAL_THRESHOLDS,
                             score_breakdown  # Pass breakdown so classifier can check if data exists
                         )
 
@@ -481,7 +593,36 @@ class StockAnalyzerApp:
                         signals_generated += 1
                         self.total_signals += 1
 
-                        # Check alert filter
+                        # Persist BUY / BUY_STRONG to notification_history so the
+                        # dashboard bell icon shows it across sessions and page reloads.
+                        if signal_type in ("BUY", "BUY_STRONG"):
+                            try:
+                                icon = "🔥" if signal_type == "BUY_STRONG" else "📈"
+                                notif_title = f"{icon} {signal_type}: {symbol}"
+                                comps = []
+                                for _k, _label in (("insider", "Insider"), ("financial", "Fin"),
+                                                   ("fii", "FII"), ("governance", "Gov"), ("filing", "Filing")):
+                                    _v = score_breakdown.get(_k, 0) or 0
+                                    if _v > 0:
+                                        comps.append(f"{_label}:{_v:.0f}")
+                                notif_msg = f"Score {score:.1f}/100" + (f" | {', '.join(comps)}" if comps else "")
+                                # Dedup: skip if same title exists within last 6 hours
+                                _dup = self.db.scalar(
+                                    "SELECT COUNT(*) FROM notification_history"
+                                    " WHERE title = ? AND created_at >= DATEADD(hour, -6, SYSDATETIME())",
+                                    (notif_title,)
+                                )
+                                if not _dup:
+                                    self.db.execute(
+                                        "INSERT INTO notification_history (title, message, notif_type)"
+                                        " VALUES (?, ?, ?)",
+                                        (notif_title, notif_msg, signal_type.lower())
+                                    )
+                                    self.db.commit()
+                                    logger.info(f"Notification persisted: {notif_title}")
+                            except Exception as _ne:
+                                logger.warning(f"Could not write notification for {symbol}: {_ne}")
+
                         # Check alert filter
                         if self.alert_filter.should_send_alert(symbol):
                             # Send alert
@@ -512,6 +653,25 @@ class StockAnalyzerApp:
             cycle_stats["end_time"] = _now_ist()
             cycle_stats["duration_seconds"] = timer.get_cycle_time()
 
+            # Record timing for Jobs Status page
+            try:
+                self.db.execute("""
+                    UPDATE job_last_execution SET
+                        last_status = 'DONE',
+                        result_message = ?,
+                        completed_at = ?,
+                        duration_seconds = ?,
+                        trigger_pending = 0
+                    WHERE job_id = 'sync_cycle'
+                """, (
+                    f"Cycle #{self.sync_cycle_count}: {cycle_stats.get('rss_entries_added', 0)} entries added",
+                    cycle_stats["end_time"],
+                    cycle_stats["duration_seconds"],
+                ))
+                self.db.commit()
+            except Exception as rec_err:
+                logger.debug(f"Could not record sync_cycle timing: {rec_err}")
+
             logger.info(timer.get_report())
             logger.info(f"=== Sync Cycle #{self.sync_cycle_count} Complete ===\n")
 
@@ -519,6 +679,17 @@ class StockAnalyzerApp:
 
         except Exception as e:
             logger.error(f"Sync cycle failed: {e}", exc_info=True)
+            try:
+                _err_now = _now_ist()
+                self.db.execute("""
+                    UPDATE job_last_execution SET
+                        last_status = 'ERROR', result_message = ?,
+                        completed_at = ?, duration_seconds = ?, trigger_pending = 0
+                    WHERE job_id = 'sync_cycle'
+                """, (str(e)[:400], _err_now, (_err_now - cycle_stats.get("start_time", _err_now)).total_seconds()))
+                self.db.commit()
+            except Exception:
+                pass
             return {
                 "cycle_number": self.sync_cycle_count,
                 "error": str(e),

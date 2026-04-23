@@ -1430,6 +1430,192 @@ html, body {
 /* -- Phase 2: Filter chips (Signal Scores) -------------------------------- */
 
 /* ============================================================================
+   JOBS STATUS TAB
+   ============================================================================ */
+
+/* Make the jobs pane itself scrollable */
+#tab-jobs {
+    overflow-y: auto !important;
+    padding-bottom: 16px;
+}
+
+.jobs-grid {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 10px;
+    align-items: start;
+}
+
+@media (max-width: 1100px) { .jobs-grid { grid-template-columns: repeat(2, 1fr); } }
+@media (max-width: 680px)  { .jobs-grid { grid-template-columns: 1fr; } }
+
+.job-card {
+    background: #fff;
+    border: 1px solid #e5e7eb;
+    border-radius: 8px;
+    padding: 10px 12px 8px;
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+}
+
+.job-card--warning { border-color: #fcd34d; }
+.job-card--error   { border-color: #fca5a5; }
+
+.job-card-header {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.job-icon { font-size: 1.2rem; flex-shrink: 0; line-height: 1; }
+
+.job-title-block { flex: 1; min-width: 0; }
+
+.job-name { font-size: 0.85rem; font-weight: 600; color: #111827; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+.job-schedule-badge {
+    display: inline-block;
+    font-size: 0.67rem;
+    color: #6b7280;
+    background: #f3f4f6;
+    border-radius: 3px;
+    padding: 1px 5px;
+    margin-top: 1px;
+}
+
+.job-status-pill {
+    flex-shrink: 0;
+    font-size: 0.68rem;
+    font-weight: 700;
+    border-radius: 10px;
+    padding: 2px 8px;
+    white-space: nowrap;
+    letter-spacing: 0.02em;
+}
+
+.job-status-healthy { background: #d1fae5; color: #065f46; }
+.job-status-warning { background: #fef3c7; color: #92400e; }
+.job-status-error   { background: #fee2e2; color: #991b1b; }
+.job-status-running { background: #dbeafe; color: #1e40af; }
+.job-status-queued  { background: #f3f4f6; color: #6b7280; }
+.job-status-never   { background: #f3f4f6; color: #9ca3af; }
+
+/* Warning/Error reason banner */
+.job-warning-reason {
+    font-size: 0.72rem;
+    color: #92400e;
+    background: #fffbeb;
+    border-left: 2px solid #f59e0b;
+    padding: 3px 6px;
+    border-radius: 0 4px 4px 0;
+    margin: 0 -2px;
+}
+.job-warning-reason--error {
+    color: #991b1b;
+    background: #fff5f5;
+    border-left-color: #ef4444;
+}
+
+.job-description {
+    font-size: 0.74rem;
+    color: #6b7280;
+    line-height: 1.4;
+}
+
+.job-meta-section {
+    display: flex;
+    flex-direction: column;
+    gap: 0;
+    margin-top: 2px;
+}
+
+.job-meta-row {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    font-size: 0.72rem;
+    color: #374151;
+    border-top: 1px solid #f3f4f6;
+    padding: 3px 0;
+    gap: 6px;
+}
+
+.job-meta-label {
+    color: #9ca3af;
+    flex-shrink: 0;
+    min-width: 72px;
+}
+
+.job-meta-timing {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+}
+
+.job-duration-badge {
+    background: #ede9fe;
+    color: #5b21b6;
+    border-radius: 4px;
+    padding: 1px 6px;
+    font-size: 0.68rem;
+    font-weight: 600;
+    white-space: nowrap;
+}
+
+.job-card-footer { margin-top: 6px; }
+
+.job-trigger-btn {
+    width: 100%;
+    padding: 6px 10px;
+    font-size: 0.76rem;
+    font-weight: 600;
+    border: none;
+    border-radius: 5px;
+    cursor: pointer;
+    background: linear-gradient(135deg, #1e40af, #2563eb);
+    color: #fff;
+    transition: opacity 0.15s;
+}
+.job-trigger-btn:hover:not(:disabled) { opacity: 0.82; }
+.job-trigger-btn:disabled {
+    background: #f3f4f6;
+    color: #9ca3af;
+    cursor: not-allowed;
+}
+
+.job-spinner {
+    display: inline-block;
+    width: 9px; height: 9px;
+    border: 2px solid rgba(255,255,255,0.4);
+    border-top-color: #fff;
+    border-radius: 50%;
+    animation: spin 0.7s linear infinite;
+    vertical-align: middle;
+}
+
+@keyframes spin { to { transform: rotate(360deg); } }
+
+.job-toast {
+    padding: 9px 14px;
+    border-radius: 7px;
+    font-size: 0.81rem;
+    font-weight: 500;
+    box-shadow: 0 4px 16px rgba(0,0,0,0.2);
+    animation: slideInRight 0.2s ease;
+    max-width: 280px;
+}
+.job-toast-success { background: #064e3b; color: #6ee7b7; }
+.job-toast-error   { background: #7f1d1d; color: #fca5a5; }
+
+@keyframes slideInRight {
+    from { transform: translateX(50px); opacity: 0; }
+    to   { transform: translateX(0);    opacity: 1; }
+}
+
+/* ============================================================================
    ACTIVE SIGNALS TAB
    ============================================================================ */
 

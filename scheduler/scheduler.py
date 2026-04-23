@@ -75,6 +75,49 @@ class BackgroundTaskScheduler:
         self.config = config
         self.scheduler = BackgroundScheduler()
 
+    def _timed_job(self, job_id: str, fn: Callable):
+        """Run fn(), writing RUNNING at start and DONE/ERROR at end to job_last_execution."""
+        started = _now_ist()
+        # ── Write RUNNING at job start ────────────────────────────────────────
+        try:
+            self.db.execute("""
+                MERGE job_last_execution AS t
+                USING (VALUES (?, ?)) AS s (job_id, started_at)
+                ON t.job_id = s.job_id
+                WHEN MATCHED THEN UPDATE SET
+                    last_status = 'RUNNING', started_at = s.started_at,
+                    completed_at = NULL, duration_seconds = NULL, trigger_pending = 0
+                WHEN NOT MATCHED THEN INSERT
+                    (job_id, last_status, started_at, trigger_pending)
+                VALUES (s.job_id, 'RUNNING', s.started_at, 0);
+            """, (job_id, started))
+            self.db.commit()
+        except Exception as se:
+            logger.warning(f"Could not mark {job_id} as RUNNING: {se}")
+
+        exec_status = 'DONE'
+        result_msg = 'Completed successfully'
+        try:
+            fn()
+        except Exception as e:
+            exec_status = 'ERROR'
+            result_msg = str(e)[:400]
+            logger.error(f"Scheduled job {job_id} failed: {e}")
+        finally:
+            completed = _now_ist()
+            duration = (completed - started).total_seconds()
+            try:
+                self.db.execute("""
+                    UPDATE job_last_execution SET
+                        last_status = ?, result_message = ?,
+                        completed_at = ?, duration_seconds = ?, trigger_pending = 0
+                    WHERE job_id = ?
+                """, (exec_status, result_msg, completed, duration, job_id))
+                self.db.commit()
+                logger.debug(f"Recorded execution: {job_id} {exec_status} {duration:.1f}s")
+            except Exception as rec_err:
+                logger.warning(f"Could not record execution timing for {job_id}: {rec_err}")
+
     def start(self):
         """Start scheduler"""
         if self.scheduler.running:
@@ -83,7 +126,7 @@ class BackgroundTaskScheduler:
 
         # Daily aggregation + archive at 1 AM
         self.scheduler.add_job(
-            self.run_daily_pipeline,
+            lambda: self._timed_job('daily_pipeline', self.run_daily_pipeline),
             trigger=CronTrigger(hour=1, minute=0),
             id="daily_pipeline",
             name="Daily Aggregation Pipeline",
@@ -91,7 +134,7 @@ class BackgroundTaskScheduler:
 
         # Signal scoring - every 15 min, 24x7 (data arrives continuously)
         self.scheduler.add_job(
-            self.run_signal_scoring_pipeline,
+            lambda: self._timed_job('signal_scoring', self.run_signal_scoring_pipeline),
             trigger=IntervalTrigger(minutes=15),
             id="signal_scoring",
             name="Signal Scoring (every 15 min)",
@@ -99,7 +142,7 @@ class BackgroundTaskScheduler:
 
         # Weekly aggregation - Sunday at 2 AM
         self.scheduler.add_job(
-            self.run_weekly_pipeline,
+            lambda: self._timed_job('weekly_pipeline', self.run_weekly_pipeline),
             trigger=CronTrigger(day_of_week=6, hour=2, minute=0),
             id="weekly_pipeline",
             name="Weekly Aggregation Pipeline",
@@ -107,7 +150,7 @@ class BackgroundTaskScheduler:
 
         # Quarterly aggregation - 1st of Jan/Apr/Jul/Oct at 3 AM
         self.scheduler.add_job(
-            self.run_quarterly_pipeline,
+            lambda: self._timed_job('quarterly_pipeline', self.run_quarterly_pipeline),
             trigger=CronTrigger(month='1,4,7,10', day=1, hour=3, minute=0),
             id="quarterly_pipeline",
             name="Quarterly Aggregation Pipeline",
@@ -115,7 +158,7 @@ class BackgroundTaskScheduler:
 
         # Annual aggregation - April 1st at 4 AM (Indian FY ends March 31)
         self.scheduler.add_job(
-            self.run_annual_pipeline,
+            lambda: self._timed_job('annual_pipeline', self.run_annual_pipeline),
             trigger=CronTrigger(month=4, day=1, hour=4, minute=0),
             id="annual_pipeline",
             name="Annual Aggregation Pipeline",
@@ -123,7 +166,7 @@ class BackgroundTaskScheduler:
 
         # Retention cleanup - Sunday at 5 AM
         self.scheduler.add_job(
-            self.cleanup_old_records,
+            lambda: self._timed_job('weekly_cleanup', self.cleanup_old_records),
             trigger=CronTrigger(day_of_week=6, hour=5, minute=0),
             id="weekly_cleanup",
             name="Weekly Retention Cleanup",
@@ -131,7 +174,7 @@ class BackgroundTaskScheduler:
 
         # System health check - every hour
         self.scheduler.add_job(
-            self.health_check,
+            lambda: self._timed_job('hourly_healthcheck', self.health_check),
             trigger=IntervalTrigger(hours=1),
             id="hourly_healthcheck",
             name="Hourly Health Check",
@@ -139,7 +182,7 @@ class BackgroundTaskScheduler:
 
         # Sector data refresh - daily at 6 AM (downloads NIFTY 500 CSV for sector info)
         self.scheduler.add_job(
-            self.refresh_sector_data,
+            lambda: self._timed_job('sector_refresh', self.refresh_sector_data),
             trigger=CronTrigger(hour=6, minute=0),
             id="sector_refresh",
             name="Daily Sector Data Refresh",
