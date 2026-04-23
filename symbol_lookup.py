@@ -95,14 +95,22 @@ class SymbolLookup:
                     logger.warning("BSE CSV missing 'Scrip Code' or 'ISIN' column")
                     return
                 count = 0
+                bse_only = 0
                 for row in reader:
                     if len(row) > max(sc_idx, isin_idx):
                         sc = row[sc_idx].strip()
                         isin = row[isin_idx].strip().upper()
-                        if sc and isin and isin in self._isin_to_symbol:
+                        if not sc:
+                            continue
+                        if isin and isin in self._isin_to_symbol:
+                            # Cross-listed: map BSE code -> NSE symbol
                             self._scripcode_to_symbol[sc] = self._isin_to_symbol[isin]
                             count += 1
-            logger.info(f"BSE scripcode mapping loaded: {count} cross-references")
+                        else:
+                            # BSE-only: map scrip code -> itself (used as symbol in company_master)
+                            self._scripcode_to_symbol[sc] = sc
+                            bse_only += 1
+            logger.info(f"BSE scripcode mapping loaded: {count} NSE cross-refs, {bse_only} BSE-only")
         except Exception as e:
             logger.warning(f"Error loading BSE mapping: {e}")
 

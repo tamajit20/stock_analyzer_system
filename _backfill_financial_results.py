@@ -89,7 +89,7 @@ def main():
             skipped_no_symbol += 1
             continue
 
-        print(f"  [{symbol}] BSE {bse_code} → parsing ...", end=" ", flush=True)
+        print(f"  [{symbol}] BSE {bse_code} -> parsing ...", end=" ", flush=True)
         try:
             data = parse_ifindas_structured(url)
         except Exception as e:

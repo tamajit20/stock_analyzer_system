@@ -37,6 +37,7 @@
             "matchCommandLine": true
         },
         "Get-NetTCPConnection": true,
-        "Get-Process": true
+        "Get-Process": true,
+        "docker exec": true
     }
 }

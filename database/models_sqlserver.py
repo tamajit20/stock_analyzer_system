@@ -63,27 +63,36 @@ class SQLServerConnection:
     def fetch_one(self, sql: str, params=None):
         """Fetch single row as dictionary."""
         cursor = self.execute(sql, params)
-        row = cursor.fetchone()
-        if row:
-            columns = [desc[0] for desc in cursor.description]
-            return dict(zip(columns, row))
-        return None
+        try:
+            row = cursor.fetchone()
+            if row:
+                columns = [desc[0] for desc in cursor.description]
+                return dict(zip(columns, row))
+            return None
+        finally:
+            cursor.close()
 
     def fetch_all(self, sql: str, params=None):
         """Fetch all rows as list of dictionaries."""
         cursor = self.execute(sql, params)
-        rows = cursor.fetchall()
-        if rows and cursor.description:
-            columns = [desc[0] for desc in cursor.description]
-            return [dict(zip(columns, row)) for row in rows]
-        return []
+        try:
+            rows = cursor.fetchall()
+            if rows and cursor.description:
+                columns = [desc[0] for desc in cursor.description]
+                return [dict(zip(columns, row)) for row in rows]
+            return []
+        finally:
+            cursor.close()
 
     def scalar(self, query, params=None):
         """Fetch single scalar value from a query."""
         cursor = self.connection.cursor()
-        cursor.execute(query, params or [])
-        row = cursor.fetchone()
-        return row[0] if row else None
+        try:
+            cursor.execute(query, params or [])
+            row = cursor.fetchone()
+            return row[0] if row else None
+        finally:
+            cursor.close()
 
     def build_connection_string(self):
         """Build ODBC connection string"""
