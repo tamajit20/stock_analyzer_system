@@ -301,10 +301,10 @@ class BackgroundTaskScheduler:
         signal_history.  Runs every 15 min 24x7 — data arrives continuously from NSE/BSE.
 
         BUY / HOLD / WATCH / EXIT signals are derived from the score:
-          >= strong_signal (22) → STRONG_BUY
-          >= buy_signal    (18) → BUY
-          >= hold_signal   (12) → HOLD
-          >= watch_signal   (8) → WATCH
+          >= strong_signal (58) → STRONG_BUY
+          >= buy_signal    (40) → BUY
+          >= hold_signal   (22) → HOLD
+          >= watch_signal  (15) → WATCH
           else                  → NEUTRAL
         """
         try:

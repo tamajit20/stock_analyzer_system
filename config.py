@@ -349,8 +349,8 @@ ARCHIVE_CONFIG = {
 # ============================================================================
 SIGNAL_THRESHOLDS = {
     "buy_signal": 40,      # Score >= 40 = BUY — needs strong fundamentals PLUS a catalyst
-    "hold_signal": 28,     # Score 28-40 = HOLD — quality company, watch for catalyst
-    "watch_signal": 15,    # Score 15-28 = WATCH — some signals present
+    "hold_signal": 22,     # Score 22-40 = HOLD — quality company, watch for catalyst
+    "watch_signal": 15,    # Score 15-22 = WATCH — some signals present
     "strong_signal": 58,   # Score >= 58 = STRONG_BUY — multiple real catalysts firing (insider buy, FII increase, etc.)
 }
 

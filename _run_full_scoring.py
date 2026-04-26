@@ -117,7 +117,7 @@ print(f"signal_history total rows: {cnt['cnt']}")
 
 # Show top BUY signals
 print("\nTop 20 BUY/STRONG_BUY signals:")
-buys = signal_model.get_buy_candidates(min_score=75, days=1)
+buys = signal_model.get_buy_candidates(min_score=SIGNAL_THRESHOLDS.get("buy_signal", 40), days=1)
 import json
 for b in buys[:20]:
     t = json.loads(b['triggers'] or '{}')

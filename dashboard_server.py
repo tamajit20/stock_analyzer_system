@@ -201,7 +201,7 @@ sys.path.insert(0, str(BASE_DIR))
 from filing_scorer import classify_filing, calculate_stock_rating
 from analysis.signal_scorer import SignalScorer, SignalClassifier
 from database.models import DatabaseConnection, FinancialResultsModel
-from config import DATABASE_CONFIG, SCORING_WEIGHTS
+from config import DATABASE_CONFIG, SCORING_WEIGHTS, SIGNAL_THRESHOLDS
 from symbol_lookup import SymbolLookup
 
 # Lazy-loaded SymbolLookup instance for face value lookups
@@ -1374,7 +1374,7 @@ def api_signal_scores():
                 try:
                     score, breakdown = scorer.calculate_total_score(symbol)
                     signal_type, signal_desc = classifier.classify_signal(
-                        score, {"strong_signal": 85, "buy_signal": 75, "hold_signal": 50, "watch_signal": 30},
+                        score, SIGNAL_THRESHOLDS,
                         breakdown
                     )
                     historical = breakdown.get("historical", {})
