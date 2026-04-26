@@ -486,6 +486,37 @@ CREATE INDEX idx_file_issues_issue ON file_issues(issue_type);
 GO
 
 -- ============================================================================
+-- UPCOMING EVENTS
+-- Persistent store for calendar events (board meetings, dividends, etc.)
+-- Separate from raw_5min_snapshots so retention doesn't delete future events.
+-- Records are removed once the event date passes (via daily cleanup).
+-- ============================================================================
+CREATE TABLE upcoming_events (
+    id INT PRIMARY KEY IDENTITY(1,1),
+    raw_snapshot_id INT,               -- Source row in raw_5min_snapshots (no FK — will be purged)
+    symbol NVARCHAR(20) NOT NULL,
+    title NVARCHAR(MAX),
+    description NVARCHAR(MAX),
+    filing_category NVARCHAR(100),
+    pub_date DATETIME2,
+    event_date DATE,
+    event_time NVARCHAR(20),
+    event_end_time NVARCHAR(20),
+    dividend_ex_date DATE,
+    link NVARCHAR(500),
+    corporate_action NVARCHAR(MAX),
+    source_file NVARCHAR(200),
+    filing_content NVARCHAR(MAX),
+    created_at DATETIME2 DEFAULT SYSDATETIME()
+);
+
+CREATE INDEX idx_upcoming_symbol ON upcoming_events(symbol);
+CREATE INDEX idx_upcoming_event_date ON upcoming_events(event_date);
+CREATE INDEX idx_upcoming_pub_date ON upcoming_events(pub_date);
+
+GO
+
+-- ============================================================================
 -- VERIFY ALL TABLES CREATED
 -- ============================================================================
 SELECT TABLE_NAME FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_TYPE = 'BASE TABLE'

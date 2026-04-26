@@ -393,7 +393,7 @@ class SnapshotModel:
         'governance_score', 'brsr_score', 'related_party_transactions',
         'regulatory_violations', 'data_source', 'source_file',
         'title', 'link', 'description', 'filing_category', 'filing_score', 'filing_content',
-        'pub_date',
+        'pub_date', 'event_date', 'event_time', 'event_end_time',
     }
 
     def __init__(self, db: SQLServerConnection):
@@ -1129,6 +1129,257 @@ class FinancialResultsModel:
             return []
 
 
+class ShareholdingHistoryModel:
+    """
+    Permanent shareholding pattern history — never archived/deleted.
+    One row per (symbol, period_date). Sources: SHP_XBRL, IFIndAs, NSE_API, etc.
+    New data for an existing period overwrites the old values (upsert).
+    """
+
+    _CREATE_SQL = """
+    IF NOT EXISTS (
+        SELECT 1 FROM INFORMATION_SCHEMA.TABLES
+        WHERE TABLE_TYPE='BASE TABLE' AND TABLE_NAME='shareholding_history'
+    )
+    BEGIN
+        CREATE TABLE shareholding_history (
+            id           INT PRIMARY KEY IDENTITY(1,1),
+            symbol       NVARCHAR(20)  NOT NULL,
+            period_date  DATE          NOT NULL,
+            promoter_pct DECIMAL(5,2),
+            fii_pct      DECIMAL(5,2),
+            dii_pct      DECIMAL(5,2),
+            public_pct   DECIMAL(5,2),
+            data_source  NVARCHAR(30)  NOT NULL DEFAULT 'UNKNOWN',
+            source_url   NVARCHAR(500),
+            created_at   DATETIME2     DEFAULT SYSDATETIME(),
+            updated_at   DATETIME2     DEFAULT SYSDATETIME(),
+            CONSTRAINT uq_shp_symbol_period UNIQUE (symbol, period_date)
+        );
+        CREATE INDEX idx_shp_symbol ON shareholding_history (symbol);
+        CREATE INDEX idx_shp_symbol_date ON shareholding_history (symbol, period_date DESC);
+    END
+    """
+
+    def __init__(self, db: SQLServerConnection):
+        self.db = db
+        self._table_ensured = False
+
+    def _ensure_table(self):
+        if self._table_ensured:
+            return
+        try:
+            self.db.execute(self._CREATE_SQL)
+            self.db.commit()
+        except Exception as e:
+            logger.warning("ShareholdingHistoryModel._ensure_table: %s", e)
+            self.db.rollback()
+        self._table_ensured = True
+
+    def upsert(self, symbol: str, period_date, promoter_pct=None,
+               fii_pct=None, dii_pct=None, data_source: str = 'UNKNOWN',
+               source_url: str = None) -> bool:
+        """
+        Insert or update shareholding data for (symbol, period_date).
+        Derives public_pct = 100 - promoter - fii - dii when all three are present.
+        Returns True on success.
+        """
+        if not symbol or not period_date:
+            return False
+        # Skip if all values are None or zero
+        if promoter_pct is None and fii_pct is None and dii_pct is None:
+            return False
+
+        self._ensure_table()
+
+        # Derive public_pct
+        public_pct = None
+        if promoter_pct is not None and fii_pct is not None and dii_pct is not None:
+            val = 100.0 - float(promoter_pct) - float(fii_pct) - float(dii_pct)
+            public_pct = round(max(0.0, val), 2)
+
+        try:
+            existing = self.db.fetch_one(
+                "SELECT id FROM shareholding_history WHERE symbol=? AND period_date=?",
+                (symbol, period_date),
+            )
+            if existing:
+                parts, vals = [], []
+                for col, val in [('promoter_pct', promoter_pct), ('fii_pct', fii_pct),
+                                  ('dii_pct', dii_pct), ('public_pct', public_pct),
+                                  ('data_source', data_source), ('source_url', source_url)]:
+                    if val is not None:
+                        parts.append(f"{col}=?")
+                        vals.append(val)
+                parts.append("updated_at=SYSDATETIME()")
+                vals += [symbol, period_date]
+                self.db.execute(
+                    f"UPDATE shareholding_history SET {', '.join(parts)} "
+                    f"WHERE symbol=? AND period_date=?",
+                    tuple(vals),
+                )
+            else:
+                cols = ['symbol', 'period_date', 'data_source']
+                vals = [symbol, period_date, data_source]
+                for col, val in [('promoter_pct', promoter_pct), ('fii_pct', fii_pct),
+                                  ('dii_pct', dii_pct), ('public_pct', public_pct),
+                                  ('source_url', source_url)]:
+                    if val is not None:
+                        cols.append(col)
+                        vals.append(val)
+                ph = ','.join(['?'] * len(cols))
+                self.db.execute(
+                    f"INSERT INTO shareholding_history ({','.join(cols)}) VALUES ({ph})",
+                    tuple(vals),
+                )
+            self.db.commit()
+            logger.debug("ShareholdingHistoryModel: upserted %s %s src=%s", symbol, period_date, data_source)
+            return True
+        except Exception as e:
+            logger.error("ShareholdingHistoryModel.upsert failed for %s %s: %s", symbol, period_date, e)
+            self.db.rollback()
+            return False
+
+    def get_latest_n(self, symbol: str, n: int = 2) -> List[Dict]:
+        """Return the N most-recent distinct quarter rows for a symbol."""
+        self._ensure_table()
+        try:
+            return self.db.fetch_all(
+                f"SELECT TOP {n} * FROM shareholding_history "
+                f"WHERE symbol=? ORDER BY period_date DESC",
+                (symbol,),
+            )
+        except Exception as e:
+            logger.debug("ShareholdingHistoryModel.get_latest_n failed: %s", e)
+            return []
+
+    def get_all(self, symbol: str) -> List[Dict]:
+        """Return all rows for a symbol ordered chronologically."""
+        self._ensure_table()
+        try:
+            return self.db.fetch_all(
+                "SELECT * FROM shareholding_history WHERE symbol=? ORDER BY period_date ASC",
+                (symbol,),
+            )
+        except Exception as e:
+            logger.debug("ShareholdingHistoryModel.get_all failed: %s", e)
+            return []
+
+
+class UpcomingEventsModel:
+    """Persistent store for corporate event announcements (board meetings, dividends, etc.).
+    Separate from raw_5min_snapshots so the 7-day retention doesn't delete future events.
+    Records are cleaned up once the event date has passed (via daily cleanup job)."""
+
+    # Columns accepted by add_event()
+    VALID_COLUMNS = {
+        'raw_snapshot_id', 'title', 'description', 'filing_category',
+        'pub_date', 'event_date', 'event_time', 'event_end_time', 'dividend_ex_date',
+        'link', 'corporate_action', 'source_file', 'filing_content',
+    }
+
+    # Filing categories that belong in this table
+    EVENT_CATEGORIES = (
+        'Board Meeting', 'Board Meeting - Key Agenda',
+        'Financial Results', 'Financial Results - Profit/Growth', 'Financial Results - Loss/Decline',
+        'Dividend', 'Dividend - Final', 'Dividend - Interim',
+        'Analyst/Investor Meet', 'Stock Split', 'Stock Split/Bonus', 'Buyback',
+        'General Meeting',
+    )
+
+    def __init__(self, db: SQLServerConnection):
+        self.db = db
+        self._ensure_table()
+
+    def _ensure_table(self):
+        """Create the table if it doesn't exist yet (idempotent)."""
+        try:
+            self.db.execute("""
+                IF NOT EXISTS (SELECT 1 FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_NAME='upcoming_events')
+                CREATE TABLE upcoming_events (
+                    id INT PRIMARY KEY IDENTITY(1,1),
+                    raw_snapshot_id INT,
+                    symbol NVARCHAR(20) NOT NULL,
+                    title NVARCHAR(MAX),
+                    description NVARCHAR(MAX),
+                    filing_category NVARCHAR(100),
+                    pub_date DATETIME2,
+                    event_date DATE,
+                    event_time NVARCHAR(20),
+                    event_end_time NVARCHAR(20),
+                    dividend_ex_date DATE,
+                    link NVARCHAR(500),
+                    corporate_action NVARCHAR(MAX),
+                    source_file NVARCHAR(200),
+                    filing_content NVARCHAR(MAX),
+                    created_at DATETIME2 DEFAULT SYSDATETIME()
+                )
+            """)
+            self.db.execute("""
+                IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name='idx_upcoming_symbol')
+                CREATE INDEX idx_upcoming_symbol ON upcoming_events(symbol)
+            """)
+            self.db.execute("""
+                IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name='idx_upcoming_event_date')
+                CREATE INDEX idx_upcoming_event_date ON upcoming_events(event_date)
+            """)
+            self.db.execute("""
+                IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name='idx_upcoming_pub_date')
+                CREATE INDEX idx_upcoming_pub_date ON upcoming_events(pub_date)
+            """)
+            self.db.commit()
+        except Exception as e:
+            logger.warning("UpcomingEventsModel._ensure_table: %s", e)
+
+    def add_event(self, symbol: str, **fields) -> int:
+        """Insert an event record. Skips duplicates by (symbol, link). Returns -1 if duplicate."""
+        link = fields.get('link', '')
+        if link:
+            dup = self.db.execute(
+                "SELECT TOP 1 1 FROM upcoming_events WHERE symbol=? AND link=?",
+                (symbol, link),
+            )
+            if dup.fetchone():
+                return -1
+
+        columns = ['symbol']
+        values = [symbol]
+        for k, v in fields.items():
+            if k in self.VALID_COLUMNS:
+                columns.append(k)
+                values.append(v)
+
+        placeholders = ','.join(['?'] * len(columns))
+        sql = f"INSERT INTO upcoming_events ({','.join(columns)}) VALUES ({placeholders})"
+        cur = self.db.execute(sql, tuple(values))
+        self.db.commit()
+        logger.debug("UpcomingEventsModel: inserted event for %s (%s)", symbol, fields.get('filing_category'))
+        return cur.rowcount
+
+    def cleanup_past_events(self) -> int:
+        """Delete events that occurred more than 10 days ago.
+        Records with no date are kept for 6 months from pub_date as a fallback."""
+        try:
+            cur = self.db.execute(
+                """DELETE FROM upcoming_events
+                   WHERE
+                     -- Event date passed more than 10 days ago
+                     (event_date IS NOT NULL AND event_date < DATEADD(day, -10, CAST(SYSDATETIME() AS DATE)))
+                     -- No event_date, but dividend ex-date passed more than 10 days ago
+                     OR (event_date IS NULL AND dividend_ex_date IS NOT NULL
+                         AND dividend_ex_date < DATEADD(day, -10, CAST(SYSDATETIME() AS DATE)))
+                     -- Neither date extracted — keep 6 months from pub_date
+                     OR (event_date IS NULL AND dividend_ex_date IS NULL
+                         AND pub_date IS NOT NULL AND pub_date < DATEADD(month, -6, SYSDATETIME()))"""
+            )
+            self.db.commit()
+            return cur.rowcount
+        except Exception as e:
+            logger.error("UpcomingEventsModel.cleanup_past_events failed: %s", e)
+            self.db.rollback()
+            return 0
+
+
 class DatabaseInitializer:
     """Database initialization and setup"""
 
@@ -1154,10 +1405,14 @@ class DatabaseInitializer:
                 logger.warning("No tables found. Please run setup_sqlserver.ps1 first to create database and tables.")
                 raise RuntimeError("Database tables not found. Run setup_sqlserver.ps1 to initialize.")
 
-            # Ensure financial_results extension table exists (idempotent)
+            # Ensure extension tables exist (idempotent)
             fin_model = FinancialResultsModel(self.db)
             fin_model._ensure_table()
-            
+            shp_model = ShareholdingHistoryModel(self.db)
+            shp_model._ensure_table()
+            evt_model = UpcomingEventsModel(self.db)
+            evt_model._ensure_table()
+
             logger.info(f"Database initialized successfully with {table_count} tables")
             return True
             

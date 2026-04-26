@@ -96,6 +96,7 @@ class BackgroundTaskScheduler:
             'weekly_cleanup': self.cleanup_old_records,
             'hourly_healthcheck': self.health_check,
             'sector_refresh': self.refresh_sector_data,
+            'upcoming_events_alert': self.run_upcoming_events_alerts,
         }.get(job_id)
 
     def trigger_job_now(self, job_id: str) -> bool:
@@ -239,6 +240,51 @@ class BackgroundTaskScheduler:
             trigger=CronTrigger(hour=6, minute=0),
             id="sector_refresh",
             name="Daily Sector Data Refresh",
+        )
+
+        # Upcoming events – daily noon digest (once every day, 5-day lookahead)
+        self.scheduler.add_job(
+            lambda: self._timed_job('upcoming_events_alert',
+                                    lambda db=None: self.run_upcoming_events_alerts(db=db, mode='daily_noon')),
+            trigger=CronTrigger(hour=12, minute=0),
+            id="upcoming_events_noon",
+            name="Upcoming Events Noon Digest (12 PM)",
+        )
+
+        # Upcoming events – day-before morning alert (9 AM, tomorrow's events → alert #1 of 2)
+        self.scheduler.add_job(
+            lambda: self._timed_job('upcoming_events_alert',
+                                    lambda db=None: self.run_upcoming_events_alerts(db=db, mode='day_before')),
+            trigger=CronTrigger(hour=9, minute=0),
+            id="upcoming_events_day_before_am",
+            name="Upcoming Events Day-Before Morning (9 AM)",
+        )
+
+        # Upcoming events – day-before evening alert (6 PM, tomorrow's events → alert #2 of 2)
+        self.scheduler.add_job(
+            lambda: self._timed_job('upcoming_events_alert',
+                                    lambda db=None: self.run_upcoming_events_alerts(db=db, mode='day_before')),
+            trigger=CronTrigger(hour=18, minute=0),
+            id="upcoming_events_day_before_pm",
+            name="Upcoming Events Day-Before Evening (6 PM)",
+        )
+
+        # Upcoming events – event-day morning alert (9 AM, today → alert #1 of 2 on event day)
+        self.scheduler.add_job(
+            lambda: self._timed_job('upcoming_events_alert',
+                                    lambda db=None: self.run_upcoming_events_alerts(db=db, mode='event_day')),
+            trigger=CronTrigger(hour=9, minute=5),
+            id="upcoming_events_event_day_am",
+            name="Upcoming Events Event-Day Morning (9:05 AM)",
+        )
+
+        # Upcoming events – last-3-hours proximity alerts (hourly 9 AM–9 PM on event day)
+        self.scheduler.add_job(
+            lambda: self._timed_job('upcoming_events_proximity',
+                                    lambda db=None: self.run_upcoming_events_proximity_alerts(db=db)),
+            trigger=CronTrigger(hour='9,10,11,12,13,14,15,16,17,18,19,20,21', minute=10),
+            id="upcoming_events_proximity",
+            name="Upcoming Events Proximity Alert (hourly, last 3h before event)",
         )
 
         self.scheduler.start()
@@ -480,6 +526,275 @@ class BackgroundTaskScheduler:
                 logger.warning("Sector data download failed")
         except Exception as e:
             logger.error(f"Sector data refresh failed: {e}")
+
+    def refresh_sector_data(self, db: DatabaseConnection = None):
+        """Download latest NIFTY 500 sector list and reload SymbolLookup sector data."""
+        try:
+            logger.info("Refreshing sector data from NIFTY 500 CSV...")
+            from download_nse_list import download_nse_sector_list
+            success = download_nse_sector_list()
+            if success:
+                # Reload sector data in the global SymbolLookup instance (if available)
+                try:
+                    import main as _main_mod
+                    lu = _main_mod._get_symbol_lookup()
+                    if lu:
+                        lu.reload_sector_data()
+                        logger.info("SymbolLookup sector data reloaded")
+                except Exception as reload_err:
+                    logger.warning(f"SymbolLookup reload skipped: {reload_err}")
+                logger.info("Sector data refresh complete")
+            else:
+                logger.warning("Sector data download failed")
+        except Exception as e:
+            logger.error(f"Sector data refresh failed: {e}")
+
+    def run_upcoming_events_alerts(self, db: DatabaseConnection = None, mode: str = 'daily_noon'):
+        """Push upcoming-event notifications to notification_history.
+
+        mode='daily_noon'   (12 PM every day)  → full 5-day digest, once per day.
+        mode='day_before'   (9 AM & 6 PM)       → tomorrow's events only (2 alerts on day-before).
+        mode='event_day'    (9:05 AM)            → today's events, morning reminder (alert #1 of 2).
+                                                   The noon digest (daily_noon) serves as alert #2.
+
+        Deduplication per mode:
+          daily_noon  → skip if same title fired in last 20 hours  (once per day)
+          day_before  → skip if same title fired in last  5 hours  (max 2 per day)
+          event_day   → skip if same title fired in last 20 hours  (once per day morning)
+        """
+        import re as _re
+
+        DEDUP_HOURS = {
+            'daily_noon': 20,
+            'day_before': 5,
+            'event_day': 20,
+        }
+        dedup_h = DEDUP_HOURS.get(mode, 20)
+
+        EVENT_CATEGORIES = [
+            'Board Meeting', 'Board Meeting - Key Agenda',
+            'Financial Results', 'Financial Results - Profit/Growth', 'Financial Results - Loss/Decline',
+            'Dividend', 'Dividend - Final', 'Dividend - Interim',
+            'Analyst/Investor Meet', 'Stock Split', 'Stock Split/Bonus', 'Buyback',
+        ]
+        CATEGORY_GROUP = {
+            'Board Meeting': 'Board Meeting',
+            'Board Meeting - Key Agenda': 'Board Meeting',
+            'Financial Results': 'Financial Results',
+            'Financial Results - Profit/Growth': 'Financial Results',
+            'Financial Results - Loss/Decline': 'Financial Results',
+            'Dividend': 'Dividend',
+            'Dividend - Final': 'Dividend',
+            'Dividend - Interim': 'Dividend',
+            'Analyst/Investor Meet': 'Investor Meet',
+            'Stock Split': 'Corporate Action',
+            'Stock Split/Bonus': 'Corporate Action',
+            'Buyback': 'Corporate Action',
+        }
+        DATE_PATTERN = _re.compile(
+            r'[Mm]eeting\s*[Dd]ate\s*[:\-]?\s*(\d{1,2}[-/ ][A-Za-z]{3}[-/ ]\d{4})',
+            _re.IGNORECASE
+        )
+        DATE_FORMATS = ['%d-%b-%Y', '%d/%b/%Y', '%d %b %Y']
+
+        def _parse_date(s):
+            for fmt in DATE_FORMATS:
+                try:
+                    return datetime.strptime(s.strip(), fmt).date()
+                except Exception:
+                    pass
+            return None
+
+        try:
+            active_db = db or self.db
+            today = _now_ist().date()
+            from datetime import timedelta as _td, date as _date
+
+            if mode == 'daily_noon':
+                date_from, date_to = today, today + _td(days=5)
+            elif mode == 'day_before':
+                date_from = date_to = today + _td(days=1)
+            else:  # event_day
+                date_from = date_to = today
+
+            placeholders = ','.join(['?' for _ in EVENT_CATEGORIES])
+            rows = active_db.fetch_all(
+                f"""SELECT symbol, title, description, filing_category, pub_date,
+                           dividend_ex_date, corporate_action
+                    FROM raw_5min_snapshots
+                    WHERE filing_category IN ({placeholders})
+                      AND pub_date >= DATEADD(day, -45, GETDATE())
+                    ORDER BY pub_date DESC""",
+                EVENT_CATEGORIES
+            )
+
+            seen_keys = set()
+            inserted = 0
+
+            for row in rows:
+                symbol = row.get('symbol') or ''
+                description = row.get('description') or ''
+                filing_category = row.get('filing_category') or ''
+                company = (row.get('title') or symbol).strip()
+                type_group = CATEGORY_GROUP.get(filing_category, filing_category)
+
+                # --- Meeting date from description ---
+                m = DATE_PATTERN.search(description)
+                if m:
+                    event_date = _parse_date(m.group(1))
+                    if event_date and date_from <= event_date <= date_to:
+                        key = (symbol, str(event_date), type_group)
+                        if key not in seen_keys:
+                            seen_keys.add(key)
+                            days_away = (event_date - today).days
+                            if days_away == 0:
+                                day_label = 'Today'
+                            elif days_away == 1:
+                                day_label = 'Tomorrow'
+                            else:
+                                day_label = f'in {days_away} days'
+                            agenda_raw = description.split('|')[0].strip() if '|' in description else description[:80].strip()
+                            agenda_raw = _re.sub(r'\s*[Mm]eeting\s*[Dd]ate.*$', '', agenda_raw).strip() or type_group
+                            notif_title = f"📅 {type_group}: {symbol} ({day_label})"
+                            notif_msg = (
+                                f"{company} — {agenda_raw}\n"
+                                f"Event date: {event_date.strftime('%d %b %Y')} ({day_label})"
+                            )
+                            notif_type = 'alert' if days_away == 0 else 'info'
+                            dup = active_db.fetch_one(
+                                "SELECT COUNT(*) AS cnt FROM notification_history "
+                                "WHERE title = ? AND created_at >= DATEADD(HOUR, ?, SYSDATETIME())",
+                                (notif_title, -dedup_h)
+                            )
+                            if not dup or int(dup.get('cnt') or 0) == 0:
+                                active_db.execute(
+                                    "INSERT INTO notification_history (title, message, notif_type) VALUES (?, ?, ?)",
+                                    (notif_title, notif_msg[:1000], notif_type)
+                                )
+                                inserted += 1
+
+                # --- Dividend ex-date ---
+                ex_date_raw = row.get('dividend_ex_date')
+                if ex_date_raw:
+                    try:
+                        ex_dt = ex_date_raw.date() if isinstance(ex_date_raw, datetime) else ex_date_raw
+                        if isinstance(ex_dt, _date) and date_from <= ex_dt <= date_to:
+                            key = (symbol, str(ex_dt), 'Dividend Ex-Date')
+                            if key not in seen_keys:
+                                seen_keys.add(key)
+                                days_away = (ex_dt - today).days
+                                if days_away == 0:
+                                    day_label = 'Today'
+                                elif days_away == 1:
+                                    day_label = 'Tomorrow'
+                                else:
+                                    day_label = f'in {days_away} days'
+                                div_info = (row.get('corporate_action') or '').strip() or 'Dividend ex-date'
+                                notif_title = f"💰 Dividend Ex-Date: {symbol} ({day_label})"
+                                notif_msg = (
+                                    f"{company} — {div_info}\n"
+                                    f"Ex-date: {ex_dt.strftime('%d %b %Y')} ({day_label})"
+                                )
+                                notif_type = 'alert' if days_away == 0 else 'info'
+                                dup = active_db.fetch_one(
+                                    "SELECT COUNT(*) AS cnt FROM notification_history "
+                                    "WHERE title = ? AND created_at >= DATEADD(HOUR, ?, SYSDATETIME())",
+                                    (notif_title, -dedup_h)
+                                )
+                                if not dup or int(dup.get('cnt') or 0) == 0:
+                                    active_db.execute(
+                                        "INSERT INTO notification_history (title, message, notif_type) VALUES (?, ?, ?)",
+                                        (notif_title, notif_msg[:1000], notif_type)
+                                    )
+                                    inserted += 1
+                    except Exception:
+                        pass
+
+            if inserted:
+                active_db.commit()
+            logger.info(f"Upcoming events alert (mode={mode}): {inserted} notifications inserted ({len(seen_keys)} unique events in range)")
+
+        except Exception as e:
+            logger.error(f"run_upcoming_events_alerts failed: {e}")
+
+    def run_upcoming_events_proximity_alerts(self, db: DatabaseConnection = None):
+        """Fire alerts for events starting within the next 3 hours (event-day only).
+
+        Runs hourly 9 AM–9 PM.  Reads event_time from upcoming_events table.
+        Dedup: 55-minute window so each hourly slot fires at most once per event.
+        """
+        import re as _re
+
+        TIME_FORMATS = ['%I:%M %p', '%H:%M', '%I:%M%p', '%H.%M']
+
+        def _parse_time(s):
+            if not s:
+                return None
+            s = s.strip().upper()
+            for fmt in TIME_FORMATS:
+                try:
+                    return datetime.strptime(s, fmt).time()
+                except Exception:
+                    pass
+            return None
+
+        try:
+            active_db = db or self.db
+            now_ist = _now_ist()
+            today = now_ist.date()
+            window_end = (now_ist + timedelta(hours=3)).time()
+
+            rows = active_db.fetch_all(
+                """SELECT symbol, title, filing_category, event_date, event_time, corporate_action
+                   FROM upcoming_events
+                   WHERE event_date = ?
+                     AND event_time IS NOT NULL
+                     AND event_time <> ''""",
+                (today,)
+            )
+
+            inserted = 0
+            for row in rows:
+                symbol = row.get('symbol') or ''
+                company = (row.get('title') or symbol).strip()
+                filing_category = row.get('filing_category') or ''
+                event_time_str = row.get('event_time') or ''
+                event_time = _parse_time(event_time_str)
+                if not event_time:
+                    continue
+
+                # Only alert if event starts between now and now+3h
+                if not (now_ist.time() <= event_time <= window_end):
+                    continue
+
+                minutes_away = int((
+                    datetime.combine(today, event_time) - datetime.combine(today, now_ist.time())
+                ).total_seconds() / 60)
+
+                notif_title = f"⏰ {filing_category or 'Event'} in ~{minutes_away} min: {symbol}"
+                notif_msg = (
+                    f"{company} — {filing_category or 'Upcoming event'}\n"
+                    f"Scheduled: {event_time_str} IST today ({today.strftime('%d %b %Y')})"
+                )
+                # Dedup: don't re-fire within 55 minutes
+                dup = active_db.fetch_one(
+                    "SELECT COUNT(*) AS cnt FROM notification_history "
+                    "WHERE title LIKE ? AND created_at >= DATEADD(MINUTE, -55, SYSDATETIME())",
+                    (f"⏰ {filing_category or 'Event'}% {symbol}%",)
+                )
+                if not dup or int(dup.get('cnt') or 0) == 0:
+                    active_db.execute(
+                        "INSERT INTO notification_history (title, message, notif_type) VALUES (?, ?, ?)",
+                        (notif_title, notif_msg[:1000], 'alert')
+                    )
+                    inserted += 1
+
+            if inserted:
+                active_db.commit()
+            logger.info(f"Proximity alerts: {inserted} fired (events starting within 3h of {now_ist.strftime('%H:%M')} IST)")
+
+        except Exception as e:
+            logger.error(f"run_upcoming_events_proximity_alerts failed: {e}")
 
     def health_check(self, db: DatabaseConnection = None):
         """Perform system health check"""

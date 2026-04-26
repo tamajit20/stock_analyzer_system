@@ -3,18 +3,112 @@ Main Application Entry Point
 Stock Analyzer System - Core System v1.0
 """
 
+import re
 import sys
 import time
 import ssl
 import urllib.request
 import urllib.error
 from pathlib import Path
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, timezone, date as _date_type
 from typing import Dict
 
 # IST = UTC+5:30
 _IST = timezone(timedelta(hours=5, minutes=30))
 def _now_ist(): return datetime.now(_IST).replace(tzinfo=None)
+
+# ── Event date/time extraction ──────────────────────────────────────────────
+_EVT_DATE_PATS = [
+    # "Meeting Date: 29-Apr-2026" (standard BSE description format)
+    re.compile(r'[Mm]eeting\s*[Dd]ate\s*[:\-]?\s*(\d{1,2}[-/ ][A-Za-z]{3}[-/ ]\d{4})', re.IGNORECASE),
+    # "Date: 29-Apr-2026" or "date : 29 Apr 2026"
+    re.compile(r'\bdate\s*[:\-]\s*(\d{1,2}[-/ ][A-Za-z]{3}[-/ ]\d{4})', re.IGNORECASE),
+    # "held on / scheduled on / meet on 29-Apr-2026"
+    re.compile(r'(?:held\s+on|scheduled\s+on|meet\s+on|meeting\s+on)\s+(\d{1,2}[-/ ][A-Za-z]{3}[-/ ]\d{4})', re.IGNORECASE),
+    # "29th April, 2026" or "29 April 2026"
+    re.compile(r'\b(\d{1,2}(?:st|nd|rd|th)?\s+(?:January|February|March|April|May|June|July|August|September|October|November|December),?\s+\d{4})\b', re.IGNORECASE),
+]
+_EVT_TIME_PATS = [
+    # "Time: 10:30 AM" or "Time: 10:30 A.M. IST"
+    re.compile(r'[Tt]ime\s*[:\-]\s*(\d{1,2}:\d{2}(?::\d{2})?\s*(?:[AP]\.?M\.?)?(?:\s*(?:IST|hrs?))?)', re.IGNORECASE),
+    # "at 10:30 AM"
+    re.compile(r'\bat\s+(\d{1,2}:\d{2}(?::\d{2})?\s*(?:[AP]\.?M\.?)?(?:\s*IST)?)', re.IGNORECASE),
+    # Plain "10:30 AM" or "10:30 P.M."
+    re.compile(r'\b(\d{1,2}:\d{2}(?::\d{2})?\s*(?:AM|PM|A\.M\.|P\.M\.))', re.IGNORECASE),
+]
+# End-time: "to 12:30 PM", "End Time: 12:30 PM", "upto 12:30", "12:30 PM" following a –/to
+_EVT_END_TIME_PATS = [
+    # "End Time: 12:30 PM" or "End time - 12:30 PM"
+    re.compile(r'[Ee]nd\s*[Tt]ime\s*[:\-]\s*(\d{1,2}:\d{2}(?::\d{2})?\s*(?:[AP]\.?M\.?)?(?:\s*IST)?)', re.IGNORECASE),
+    # "10:30 AM to 12:30 PM" — capture the second time
+    re.compile(r'\d{1,2}:\d{2}(?::\d{2})?\s*(?:[AP]\.?M\.?)?\s*(?:to|till|until|upto|\u2013|\u2014|-)\s*(\d{1,2}:\d{2}(?::\d{2})?\s*(?:[AP]\.?M\.?)?(?:\s*IST)?)', re.IGNORECASE),
+    # "Closes at 12:30 PM" / "Close: 12:30 PM"
+    re.compile(r'(?:[Cc]lose[sd]?(?:\s+at)?|[Ee]nd[sd]?(?:\s+at)?)\s*[:\-]?\s*(\d{1,2}:\d{2}(?::\d{2})?\s*(?:[AP]\.?M\.?)?)', re.IGNORECASE),
+]
+_EVT_DATE_FORMATS = [
+    '%d-%b-%Y', '%d/%b/%Y', '%d %b %Y',
+    '%d %B %Y', '%d %B, %Y',
+]
+
+def _parse_evt_date(s):
+    """Parse a date string to a date, stripping ordinal suffixes (st/nd/rd/th)."""
+    if not s:
+        return None
+    normalized = re.sub(r'(\d+)(?:st|nd|rd|th)\b', r'\1', s.strip(), flags=re.IGNORECASE)
+    for fmt in _EVT_DATE_FORMATS:
+        try:
+            return datetime.strptime(normalized.strip(), fmt).date()
+        except Exception:
+            pass
+    return None
+
+_EVT_CATEGORIES = frozenset([
+    'Board Meeting', 'Board Meeting - Key Agenda',
+    'Financial Results', 'Financial Results - Profit/Growth', 'Financial Results - Loss/Decline',
+    'Dividend', 'Dividend - Final', 'Dividend - Interim',
+    'Analyst/Investor Meet', 'Stock Split', 'Stock Split/Bonus', 'Buyback',
+    'General Meeting',
+])
+
+def _extract_event_datetime(filing_cat, description, filing_content):
+    """Extract (event_date, event_start_time, event_end_time) from description and filing_content.
+    Only runs for event-type filings. Returns (None, None, None) for other categories."""
+    if filing_cat not in _EVT_CATEGORIES:
+        return None, None, None
+    event_date     = None
+    event_time     = None
+    event_end_time = None
+    for text in (description or '', filing_content or ''):
+        if not text:
+            continue
+        if event_date is None:
+            for pat in _EVT_DATE_PATS:
+                m = pat.search(text)
+                if m:
+                    d = _parse_evt_date(m.group(1))
+                    if d and d.year >= 2020:
+                        event_date = d
+                        break
+        if event_time is None:
+            for pat in _EVT_TIME_PATS:
+                m = pat.search(text)
+                if m:
+                    t = m.group(1).strip()
+                    if t:
+                        event_time = t
+                        break
+        if event_end_time is None:
+            for pat in _EVT_END_TIME_PATS:
+                m = pat.search(text)
+                if m:
+                    et = m.group(1).strip()
+                    # Avoid capturing the same value as start time
+                    if et and et != event_time:
+                        event_end_time = et
+                        break
+        if event_date and event_time and event_end_time:
+            break
+    return event_date, event_time, event_end_time
 
 # Add project to path
 sys.path.insert(0, str(Path(__file__).parent))
@@ -41,13 +135,15 @@ from database.models_sqlserver import (
     SignalModel,
     UnmatchedRecordModel,
     FinancialResultsModel,
+    ShareholdingHistoryModel,
+    UpcomingEventsModel,
 )
 from sync_engine.file_sync import FileSyncEngine, FileSyncStats
 from sync_engine.file_archive import FileArchiveManager
 from sync_engine.deduplicator import DeduplicationEngine, DuplicationStats
 from parsers.rss_parser import RSSParser, DataExtractor
 from filing_scorer import classify_filing
-from filing_downloader import extract_filing_content, parse_xbrl_structured_data, parse_ifindas_structured, _logged_issues_cache
+from filing_downloader import extract_filing_content, parse_xbrl_structured_data, parse_ifindas_structured, parse_pdf_financial_data, parse_shareholding_pdf, MAX_TEXT_LENGTH as MAX_FILING_CONTENT, _logged_issues_cache, _last_pdf_bytes
 from analysis.signal_scorer import SignalScorer, SignalClassifier, SignalExplainer
 from alerts.alert_manager import AlertManager, AlertFilter, AlertLogger
 from scheduler.scheduler import SchedulerManager
@@ -393,6 +489,7 @@ class StockAnalyzerApp:
 
             snapshot_model = SnapshotModel(self.db)
             company_model = CompanyModel(self.db)
+            upcoming_events_model = UpcomingEventsModel(self.db)
 
             stored_count = 0
             skipped_count = 0
@@ -435,6 +532,13 @@ class StockAnalyzerApp:
                             record.get("link", "")
                         )
 
+                        # Extract event date/time from description + filing content
+                        _evt_date, _evt_time, _evt_end_time = _extract_event_datetime(
+                            filing_cat,
+                            record.get("description", ""),
+                            filing_content,
+                        )
+
                         # Build snapshot kwargs
                         snapshot_kwargs = dict(
                             data_source=record.get("_exchange", "RSS"),
@@ -446,6 +550,9 @@ class StockAnalyzerApp:
                             filing_score=filing_score,
                             filing_content=filing_content,
                             pub_date=record.get("pub_date"),
+                            event_date=_evt_date,
+                            event_time=_evt_time,
+                            event_end_time=_evt_end_time,
                         )
 
                         # Merge structured XBRL fields if parsed
@@ -462,6 +569,33 @@ class StockAnalyzerApp:
                                         'dividend_announced'):
                                 if col in structured_data:
                                     snapshot_kwargs[col] = structured_data[col]
+
+                            # Persist shareholding data to permanent shareholding_history table
+                            _shp_promoter = structured_data.get('promoter_holding_percent')
+                            _shp_fii      = structured_data.get('fii_holding_percent')
+                            _shp_dii      = structured_data.get('dii_holding_percent')
+                            if any(v is not None for v in (_shp_promoter, _shp_fii, _shp_dii)):
+                                _shp_period = record.get('pub_date')
+                                if not _shp_period:
+                                    # Fall back to fetch_timestamp date if pub_date absent
+                                    _ts = snapshot_kwargs.get('fetch_timestamp')
+                                    _shp_period = str(_ts)[:10] if _ts else None
+                                if _shp_period:
+                                    _link_url = record.get('link', '')
+                                    _shp_src = 'SHP_XBRL' if 'SHP_' in _link_url.upper() else 'XBRL'
+                                    try:
+                                        shp_model = ShareholdingHistoryModel(self.db)
+                                        shp_model.upsert(
+                                            symbol=symbol,
+                                            period_date=_shp_period,
+                                            promoter_pct=_shp_promoter,
+                                            fii_pct=_shp_fii,
+                                            dii_pct=_shp_dii,
+                                            data_source=_shp_src,
+                                            source_url=_link_url,
+                                        )
+                                    except Exception as _se:
+                                        logger.warning("Failed to store shareholding history for %s: %s", symbol, _se)
 
                         # Fallback: extract corporate actions from description
                         # text when XBRL didn't produce corporate_action or
@@ -495,6 +629,85 @@ class StockAnalyzerApp:
                                         ifindas_data['_text_summary']) > len(filing_content):
                                     snapshot_kwargs['filing_content'] = ifindas_data['_text_summary']
 
+                        # Parse structured financial data from PDF filings (generic — any exchange).
+                        # Also triggered for ZIPs that contain PDFs — _extract_from_zip caches the
+                        # largest PDF bytes in _last_pdf_bytes under '__zip_inner__'.
+                        _is_pdf_link = link_url and link_url.lower().endswith('.pdf')
+                        _is_zip_with_pdf = (link_url and link_url.lower().endswith('.zip')
+                                            and _last_pdf_bytes.get('url') == '__zip_inner__'
+                                            and _last_pdf_bytes.get('data'))
+                        if (_is_pdf_link or _is_zip_with_pdf) and filing_content:
+                            _pdf_url = link_url if _is_pdf_link else '__zip_inner__'
+                            pdf_fin = parse_pdf_financial_data(_pdf_url, filing_content)
+                            if pdf_fin:
+                                # Store in financial_results table ONLY if no row already exists
+                                # for this period — IFIndAs/XBRL (more trustworthy, many fields)
+                                # always wins; PDF (sparse regex extraction) never overwrites them.
+                                if pdf_fin.get('period_end'):
+                                    try:
+                                        fin_model = FinancialResultsModel(self.db)
+                                        _pdf_period = pdf_fin['period_end']
+                                        _pdf_standalone = pdf_fin.get('is_standalone', 1)
+                                        _existing_fin = self.db.fetch_one(
+                                            "SELECT 1 FROM financial_results "
+                                            "WHERE symbol=? AND period_end=? AND is_standalone=?",
+                                            (symbol, _pdf_period, _pdf_standalone),
+                                        )
+                                        if not _existing_fin:
+                                            fin_model.upsert(symbol, pdf_fin)
+                                        else:
+                                            logger.debug(
+                                                "PDF financial result skipped for %s %s "
+                                                "— higher-trust source already stored",
+                                                symbol, _pdf_period,
+                                            )
+                                    except Exception as _pfe:
+                                        logger.warning("Failed to store PDF financial result for %s: %s", symbol, _pfe)
+                                # Merge numeric metrics into snapshot (only fill gaps left by other parsers)
+                                snap_pdf = pdf_fin.get('_snapshot_data', {})
+                                for col, val in snap_pdf.items():
+                                    if not snapshot_kwargs.get(col):
+                                        snapshot_kwargs[col] = val
+                                # Prepend structured summary to filing_content so classifier sees numbers
+                                pdf_summary = pdf_fin.get('_text_summary', '')
+                                if pdf_summary:
+                                    existing_content = snapshot_kwargs.get('filing_content', '') or ''
+                                    snapshot_kwargs['filing_content'] = (
+                                        pdf_summary + '\n' + existing_content
+                                    )[:MAX_FILING_CONTENT]
+
+                            # Attempt shareholding extraction from PDF text
+                            # (BSE sometimes submits SHP as a PDF rather than XBRL)
+                            if (not snapshot_kwargs.get('promoter_holding_percent')
+                                    and not snapshot_kwargs.get('structured_data')):
+                                shp_pdf = parse_shareholding_pdf(link_url, filing_content)
+                                if shp_pdf:
+                                    for _col in ('promoter_holding_percent',
+                                                 'fii_holding_percent',
+                                                 'dii_holding_percent'):
+                                        if _col in shp_pdf and not snapshot_kwargs.get(_col):
+                                            snapshot_kwargs[_col] = shp_pdf[_col]
+                                    # Persist to shareholding_history
+                                    _shp_period = record.get('pub_date')
+                                    if not _shp_period:
+                                        _ts = snapshot_kwargs.get('fetch_timestamp')
+                                        _shp_period = str(_ts)[:10] if _ts else None
+                                    if _shp_period:
+                                        try:
+                                            shp_model = ShareholdingHistoryModel(self.db)
+                                            shp_model.upsert(
+                                                symbol=symbol,
+                                                period_date=_shp_period,
+                                                promoter_pct=shp_pdf.get('promoter_holding_percent'),
+                                                fii_pct=shp_pdf.get('fii_holding_percent'),
+                                                dii_pct=shp_pdf.get('dii_holding_percent'),
+                                                data_source='SHP_PDF',
+                                                source_url=link_url,
+                                            )
+                                        except Exception as _se2:
+                                            logger.warning("SHP PDF history upsert failed for %s: %s", symbol, _se2)
+
+
                         # Store snapshot (returns -1 if duplicate)
                         row_id = snapshot_model.add_snapshot(
                             symbol=symbol,
@@ -505,6 +718,29 @@ class StockAnalyzerApp:
                             skipped_count += 1
                         else:
                             stored_count += 1
+
+                        # Mirror event-type filings into upcoming_events so they
+                        # survive the 7-day raw_5min_snapshots retention policy.
+                        if filing_cat in UpcomingEventsModel.EVENT_CATEGORIES:
+                            try:
+                                upcoming_events_model.add_event(
+                                    symbol=symbol,
+                                    raw_snapshot_id=row_id if row_id != -1 else None,
+                                    title=snapshot_kwargs.get('title'),
+                                    description=snapshot_kwargs.get('description'),
+                                    filing_category=filing_cat,
+                                    pub_date=snapshot_kwargs.get('pub_date'),
+                                    event_date=snapshot_kwargs.get('event_date'),
+                                    event_time=snapshot_kwargs.get('event_time'),
+                                    event_end_time=snapshot_kwargs.get('event_end_time'),
+                                    dividend_ex_date=snapshot_kwargs.get('dividend_ex_date'),
+                                    link=snapshot_kwargs.get('link'),
+                                    corporate_action=snapshot_kwargs.get('corporate_action'),
+                                    source_file=snapshot_kwargs.get('source_file'),
+                                    filing_content=snapshot_kwargs.get('filing_content'),
+                                )
+                            except Exception as _ue:
+                                logger.warning("Failed to mirror event to upcoming_events for %s: %s", symbol, _ue)
                     else:
                         # No symbol extracted - store for manual review.
                         # Skip filing content download — unmatched table has no content column

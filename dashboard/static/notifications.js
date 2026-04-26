@@ -298,17 +298,29 @@ class NotificationSystem {
             }
         }
 
-        // Wire up config toggle checkboxes
-        ['notifyBuySignals', 'notifyTopStocks', 'topStocksHighOnly', 'notifyFileIssues'].forEach(key => {
-            const el = document.getElementById(`pref_${key}`);
-            if (el) {
-                el.checked = this.permissions[key];
-                el.addEventListener('change', () => {
-                    this.permissions[key] = el.checked;
-                    this.savePreferences();
-                });
-            }
-        });
+        // Wire up new unified pref checkboxes inside the modal
+        const modalEl = document.getElementById('notificationModal');
+        if (modalEl) {
+            // Sync initial state from shared prefs
+            const prefs = (typeof loadNotifPrefs === 'function') ? loadNotifPrefs() : {};
+            modalEl.querySelectorAll('.notif-pref-cb').forEach(cb => {
+                if (cb.dataset.pref in prefs) cb.checked = prefs[cb.dataset.pref];
+            });
+
+            // Save on change and re-render alerts tab
+            modalEl.addEventListener('change', (e) => {
+                if (!e.target.classList.contains('notif-pref-cb')) return;
+                if (typeof loadNotifPrefs !== 'function') return;
+                const p = loadNotifPrefs();
+                p[e.target.dataset.pref] = e.target.checked;
+                if (typeof saveNotifPrefs === 'function') saveNotifPrefs(p);
+                // Also sync matching checkbox in Alerts tab panel if present
+                const sibling = document.querySelector(
+                    `#notifPrefsPanel .notif-pref-cb[data-pref="${e.target.dataset.pref}"]`);
+                if (sibling) sibling.checked = e.target.checked;
+                if (typeof updateAlerts === 'function') updateAlerts();
+            });
+        }
 
         // Clear history button
         const clearBtn = document.getElementById('notifClearHistoryBtn');
@@ -333,12 +345,14 @@ class NotificationSystem {
         
         if (!modal || !list) return;
 
-        // Sync checkboxes to current prefs
-        ['notifyBuySignals', 'notifyTopStocks', 'topStocksHighOnly', 'notifyFileIssues'].forEach(key => {
-            const el = document.getElementById(`pref_${key}`);
-            if (el) el.checked = this.permissions[key];
-        });
-        
+        // Sync checkboxes to current shared prefs
+        if (typeof loadNotifPrefs === 'function') {
+            const prefs = loadNotifPrefs();
+            modal.querySelectorAll('.notif-pref-cb').forEach(cb => {
+                if (cb.dataset.pref in prefs) cb.checked = prefs[cb.dataset.pref];
+            });
+        }
+
         list.innerHTML = '';
         
         if (this.notificationHistory.length === 0) {

@@ -414,6 +414,13 @@ _JOB_META = {
         'description': 'Downloads the latest NIFTY 500 equity list CSV from NSE and refreshes sector, industry, and face-value data across all symbols in company_master.',
         'healthy_min': 1500, 'warning_min': 2880,
     },
+    'upcoming_events_alert': {
+        'name': 'Upcoming Events Alert',
+        'icon': '📅',
+        'schedule': 'Daily 9 AM (digest) + 12 PM / 3 PM / 6 PM (reminders on event day)',
+        'description': 'Sends a morning digest of all upcoming corporate events (Board Meetings, Financial Results, Dividends, Analyst Meets) in the next 5 days. On the event day itself, sends a reminder every 3 hours.',
+        'healthy_min': 90, 'warning_min': 200,
+    },
 }
 
 def _query_job_last_run(conn, job_id):
@@ -2371,38 +2378,66 @@ def api_company_detail(symbol):
         except Exception:
             result['annual'] = []
 
-        # --- Holdings snapshot (latest with FII/DII/promoter data) ---
+        # --- Holdings snapshot: pick LATEST non-null value for each field
+        # independently so that a newer FII-only row doesn't blank out an
+        # older promoter or DII value stored in a previous row.
         cursor.execute("""
-            SELECT TOP 1 fii_holding_percent, dii_holding_percent,
-                         promoter_holding_percent, fetch_timestamp
-            FROM raw_5min_snapshots
-            WHERE symbol = ?
-              AND (fii_holding_percent IS NOT NULL
-                   OR dii_holding_percent IS NOT NULL
-                   OR promoter_holding_percent IS NOT NULL)
-            ORDER BY fetch_timestamp DESC
-        """, (symbol,))
+            SELECT
+                (SELECT TOP 1 fii_holding_percent
+                 FROM raw_5min_snapshots
+                 WHERE symbol = ? AND fii_holding_percent IS NOT NULL
+                 ORDER BY fetch_timestamp DESC)                          AS fii,
+                (SELECT TOP 1 dii_holding_percent
+                 FROM raw_5min_snapshots
+                 WHERE symbol = ? AND dii_holding_percent IS NOT NULL
+                 ORDER BY fetch_timestamp DESC)                          AS dii,
+                (SELECT TOP 1 promoter_holding_percent
+                 FROM raw_5min_snapshots
+                 WHERE symbol = ? AND promoter_holding_percent IS NOT NULL
+                 ORDER BY fetch_timestamp DESC)                          AS promoter,
+                (SELECT TOP 1 fetch_timestamp
+                 FROM raw_5min_snapshots
+                 WHERE symbol = ?
+                   AND (fii_holding_percent IS NOT NULL
+                        OR dii_holding_percent IS NOT NULL
+                        OR promoter_holding_percent IS NOT NULL)
+                 ORDER BY fetch_timestamp DESC)                          AS as_of
+        """, (symbol, symbol, symbol, symbol))
         row = cursor.fetchone()
-        result['holdings_snapshot'] = {
-            'fii': float(row[0]) if row[0] is not None else None,
-            'dii': float(row[1]) if row[1] is not None else None,
-            'promoter': float(row[2]) if row[2] is not None else None,
-            'as_of': _fmt_ist(row[3]),
-        } if row else None
+        if row and any(v is not None for v in row[:3]):
+            result['holdings_snapshot'] = {
+                'fii':      float(row[0]) if row[0] is not None else None,
+                'dii':      float(row[1]) if row[1] is not None else None,
+                'promoter': float(row[2]) if row[2] is not None else None,
+                'as_of':    _fmt_ist(row[3]),
+            }
+        else:
+            result['holdings_snapshot'] = None
 
-        # --- Holdings trend (last 90 days from archive_daily) ---
+        # --- Holdings history: permanent shareholding_history table (quarter-resolution)
         try:
             cursor.execute("""
-                SELECT TOP 90 date, fii_holdings
-                FROM archive_daily WHERE symbol = ? AND fii_holdings IS NOT NULL
-                ORDER BY date DESC
+                SELECT period_date, promoter_pct, fii_pct, dii_pct, public_pct
+                FROM shareholding_history
+                WHERE symbol = ?
+                ORDER BY period_date ASC
             """, (symbol,))
-            result['holdings_trend'] = [
-                {'date': str(r[0]), 'fii': float(r[1]) if r[1] is not None else None}
-                for r in cursor.fetchall()
-            ]
+            hist_rows = []
+            for _r in cursor.fetchall():
+                _promo  = float(_r[1]) if _r[1] is not None else None
+                _fii    = float(_r[2]) if _r[2] is not None else None
+                _dii    = float(_r[3]) if _r[3] is not None else None
+                _pub    = float(_r[4]) if _r[4] is not None else None
+                hist_rows.append({
+                    'date':     str(_r[0])[:10] if _r[0] else None,
+                    'promoter': _promo,
+                    'fii':      _fii,
+                    'dii':      _dii,
+                    'public':   _pub,
+                })
+            result['holdings_history'] = hist_rows
         except Exception:
-            result['holdings_trend'] = []
+            result['holdings_history'] = []
 
         # --- Insider recent (last 20 rows with activity) ---
         cursor.execute("""
@@ -2484,6 +2519,357 @@ def api_company_detail(symbol):
         return jsonify({'error': str(e)}), 500
 
 # ============================================================================
+
+# ============================================================================
+# UPCOMING EVENTS API
+# ============================================================================
+
+@app.route('/api/upcoming-events')
+def api_upcoming_events():
+    """Return upcoming corporate events extracted from raw_5min_snapshots.
+    Parses 'Meeting Date: DD-Mon-YYYY' from description and dividend_ex_date.
+    Returns events grouped by date for next <days> calendar days."""
+    import re as _re
+    from datetime import date as _date, timedelta as _td
+    from itertools import groupby as _groupby
+
+    try:
+        days = int(request.args.get('days', 30))
+        days = min(max(days, 1), 60)
+    except (ValueError, TypeError):
+        days = 30
+
+    # Event filing categories to include
+    EVENT_CATEGORIES = [
+        'Board Meeting', 'Board Meeting - Key Agenda',
+        'Financial Results', 'Financial Results - Profit/Growth', 'Financial Results - Loss/Decline',
+        'Dividend', 'Dividend - Final', 'Dividend - Interim',
+        'Analyst/Investor Meet', 'Stock Split', 'Stock Split/Bonus', 'Buyback',
+        'General Meeting',
+    ]
+
+    # Category → display group
+    CATEGORY_GROUP = {
+        'Board Meeting': 'Board Meeting',
+        'Board Meeting - Key Agenda': 'Board Meeting',
+        'Financial Results': 'Financial Results',
+        'Financial Results - Profit/Growth': 'Financial Results',
+        'Financial Results - Loss/Decline': 'Financial Results',
+        'Dividend': 'Dividend',
+        'Dividend - Final': 'Dividend',
+        'Dividend - Interim': 'Dividend',
+        'Analyst/Investor Meet': 'Investor Meet',
+        'Stock Split': 'Corporate Action',
+        'Stock Split/Bonus': 'Corporate Action',
+        'Buyback': 'Corporate Action',
+        'General Meeting': 'General Meeting',
+    }
+
+    CATEGORY_ICON = {
+        'Board Meeting': '🏛',
+        'Financial Results': '📊',
+        'Dividend': '💰',
+        'Investor Meet': '👥',
+        'Corporate Action': '⚡',
+        'General Meeting': '🏢',
+    }
+
+    DATE_PATTERN = _re.compile(
+        r'[Mm]eeting\s*[Dd]ate\s*[:\-]?\s*(\d{1,2}[-/ ][A-Za-z]{3}[-/ ]\d{4})',
+        _re.IGNORECASE
+    )
+    DATE_FORMATS = ['%d-%b-%Y', '%d/%b/%Y', '%d %b %Y']
+
+    def _parse_date(s):
+        for fmt in DATE_FORMATS:
+            try:
+                return datetime.strptime(s.strip(), fmt).date()
+            except Exception:
+                pass
+        return None
+
+    # "April 29, 2026" / "April 29th, 2026" — US/month-first format used in conference call notices
+    US_DATE_PATTERN = _re.compile(
+        r'\b((?:January|February|March|April|May|June|July|August|September|October|November|December)'
+        r'\s+\d{1,2}(?:st|nd|rd|th)?,?\s+\d{4})\b',
+        _re.IGNORECASE
+    )
+    def _parse_us_date(s):
+        norm = _re.sub(r'(\d+)(?:st|nd|rd|th)\b', r'\1', s.strip(), _re.IGNORECASE)
+        norm = norm.replace(',', '').strip()
+        try:
+            return datetime.strptime(norm, '%B %d %Y').date()
+        except Exception:
+            return None
+
+    TIME_PATTERNS = [
+        # "Time: 10:30 AM" / "Time - 10:30 AM IST"
+        _re.compile(r'[Tt]ime\s*[:\-]\s*(\d{1,2}:\d{2}(?::\d{2})?\s*(?:[AP]\.?M\.?)?(?:\s*(?:IST|\(IST\)))?)', _re.IGNORECASE),
+        # "at 01:00 PM (IST)" — typical conference call phrasing
+        _re.compile(r'\bat\s+(\d{1,2}:\d{2}(?::\d{2})?\s*(?:[AP]\.?M\.?)?(?:\s*(?:IST|\(IST\)))?)', _re.IGNORECASE),
+        # plain "10:30 AM" with mandatory AM/PM
+        _re.compile(r'\b(\d{1,2}:\d{2}(?::\d{2})?\s*(?:AM|PM|A\.M\.|P\.M\.))', _re.IGNORECASE),
+    ]
+    END_TIME_PATTERNS = [
+        _re.compile(r'[Ee]nd\s*[Tt]ime\s*[:\-]\s*(\d{1,2}:\d{2}(?::\d{2})?\s*(?:[AP]\.?M\.?)?(?:\s*IST)?)', _re.IGNORECASE),
+        _re.compile(r'\d{1,2}:\d{2}(?::\d{2})?\s*(?:[AP]\.?M\.?)?\s*(?:to|till|until|upto|\u2013|\u2014|-)\s*(\d{1,2}:\d{2}(?::\d{2})?\s*(?:[AP]\.?M\.?)?(?:\s*IST)?)', _re.IGNORECASE),
+    ]
+
+    try:
+        conn = get_db_connection()
+        cursor = conn.cursor()
+        cursor.execute(
+            """SELECT id, symbol, title, description, filing_category, pub_date,
+                       dividend_ex_date, link, corporate_action,
+                       event_date, event_time, event_end_time, source_file,
+                       filing_content
+                FROM upcoming_events
+                WHERE (
+                    -- Records with a stored event_date: fetch all upcoming ones
+                    (event_date IS NOT NULL AND event_date >= DATEADD(day, -1, CAST(GETDATE() AS DATE)))
+                    -- Records with a dividend ex-date: same
+                    OR (dividend_ex_date IS NOT NULL AND dividend_ex_date >= DATEADD(day, -1, CAST(GETDATE() AS DATE)))
+                    -- Records without stored dates: use 6-month pub_date window for regex fallback
+                    OR (event_date IS NULL AND dividend_ex_date IS NULL AND pub_date >= DATEADD(month, -6, GETDATE()))
+                )
+                ORDER BY pub_date DESC"""
+        )
+        rows = _rows_to_dicts(cursor)
+        conn.close()
+
+        today = datetime.now(IST_TZ).date()
+        end_date = today + _td(days=days)
+
+        seen = set()   # (symbol, event_date_str, type_group) — dedup key
+        events = []
+
+        for row in rows:
+            symbol = row.get('symbol') or ''
+            description = row.get('description') or ''
+            filing_category = row.get('filing_category') or ''
+            company = row.get('title') or symbol
+            link = row.get('link') or ''
+            pub_date = row.get('pub_date')
+            row_id = row.get('id')
+            source_file = row.get('source_file') or ''
+            filing_content = row.get('filing_content') or ''
+            type_group = CATEGORY_GROUP.get(filing_category, filing_category)
+            icon = CATEGORY_ICON.get(type_group, '📋')
+
+            # --- Resolve event_date: stored value → "Meeting Date:" regex → US date format ---
+            stored_event_date = row.get('event_date')
+            stored_event_time = row.get('event_time') or ''
+            stored_event_end_time = row.get('event_end_time') or ''
+            if stored_event_date:
+                event_date = stored_event_date.date() if isinstance(stored_event_date, datetime) else stored_event_date
+            else:
+                event_date = None
+                for _search_text in (description, filing_content):
+                    if not _search_text:
+                        continue
+                    m = DATE_PATTERN.search(_search_text)
+                    if m:
+                        event_date = _parse_date(m.group(1))
+                        if event_date:
+                            break
+                    um = US_DATE_PATTERN.search(_search_text)
+                    if um:
+                        event_date = _parse_us_date(um.group(1))
+                        if event_date:
+                            break
+
+            # --- Resolve event_time: stored → fallback regex on description then filing_content ---
+            resolved_event_time = stored_event_time
+            if not resolved_event_time:
+                for _search_text in (description, filing_content):
+                    if not _search_text:
+                        continue
+                    for _tp in TIME_PATTERNS:
+                        _tm = _tp.search(_search_text)
+                        if _tm:
+                            resolved_event_time = _tm.group(1).strip()
+                            break
+                    if resolved_event_time:
+                        break
+
+            # --- Resolve event_end_time: stored → fallback regex on description then filing_content ---
+            resolved_event_end_time = stored_event_end_time
+            if not resolved_event_end_time:
+                for _search_text in (description, filing_content):
+                    if not _search_text:
+                        continue
+                    for _ep in END_TIME_PATTERNS:
+                        _em = _ep.search(_search_text)
+                        if _em:
+                            _et = _em.group(1).strip()
+                            if _et != resolved_event_time:
+                                resolved_event_end_time = _et
+                            break
+                    if resolved_event_end_time:
+                        break
+
+            if event_date and today <= event_date <= end_date:
+                key = (symbol, str(event_date), type_group)
+                if key not in seen:
+                    seen.add(key)
+                    # Agenda = text before the first "|" separator
+                    agenda_raw = description.split('|')[0].strip() if '|' in description else description[:120].strip()
+                    agenda_raw = _re.sub(r'\s*[Mm]eeting\s*[Dd]ate.*$', '', agenda_raw).strip()
+                    events.append({
+                        'id': row_id,
+                        'symbol': symbol,
+                        'company': company,
+                        'event_date': str(event_date),
+                        'event_time': resolved_event_time,
+                        'event_end_time': resolved_event_end_time,
+                        'event_type': type_group,
+                        'filing_category': filing_category,
+                        'agenda': agenda_raw or type_group,
+                        'icon': icon,
+                        'link': link,
+                        'source_file': source_file,
+                        'announced_date': pub_date.strftime('%d-%b-%Y') if isinstance(pub_date, datetime) else str(pub_date or ''),
+                        'is_today': event_date == today,
+                        'days_away': (event_date - today).days,
+                    })
+
+            # --- Secondary: dividend ex-date field ---
+            ex_date_raw = row.get('dividend_ex_date')
+            if ex_date_raw:
+                ex_dt = ex_date_raw.date() if isinstance(ex_date_raw, datetime) else ex_date_raw
+                try:
+                    if isinstance(ex_dt, type(today)) and today <= ex_dt <= end_date:
+                        key = (symbol, str(ex_dt), 'Dividend Ex-Date')
+                        if key not in seen:
+                            seen.add(key)
+                            div_info = (row.get('corporate_action') or '').strip() or 'Dividend ex-date'
+                            events.append({
+                                'id': row_id,
+                                'symbol': symbol,
+                                'company': company,
+                                'event_date': str(ex_dt),
+                                'event_time': '',
+                                'event_end_time': '',
+                                'event_type': 'Dividend Ex-Date',
+                                'filing_category': filing_category,
+                                'agenda': div_info,
+                                'icon': '💰',
+                                'link': link,
+                                'source_file': source_file,
+                                'announced_date': pub_date.strftime('%d-%b-%Y') if isinstance(pub_date, datetime) else str(pub_date or ''),
+                                'is_today': ex_dt == today,
+                                'days_away': (ex_dt - today).days,
+                            })
+                except Exception:
+                    pass
+
+        events.sort(key=lambda e: (e['event_date'], e['symbol']))
+
+        # Group by date
+        grouped = {}
+        for ev in events:
+            grouped.setdefault(ev['event_date'], []).append(ev)
+
+        _DAY_NAMES = {0: 'Monday', 1: 'Tuesday', 2: 'Wednesday', 3: 'Thursday',
+                      4: 'Friday', 5: 'Saturday', 6: 'Sunday'}
+        result_groups = []
+        for d_str in sorted(grouped):
+            try:
+                from datetime import date as _d2
+                d = _d2.fromisoformat(d_str)
+            except Exception:
+                continue
+            days_away = (d - today).days
+            if days_away == 0:
+                label = '🔴 Today — ' + d.strftime('%d %b %Y')
+            elif days_away == 1:
+                label = '🟠 Tomorrow — ' + d.strftime('%d %b %Y')
+            else:
+                label = f'🟡 {_DAY_NAMES.get(d.weekday(), "")} {d.strftime("%d %b %Y")}'
+            result_groups.append({
+                'date': d_str,
+                'label': label,
+                'days_away': days_away,
+                'events': grouped[d_str],
+            })
+
+        return jsonify({
+            'days': days,
+            'total_events': len(events),
+            'today': str(today),
+            'groups': result_groups,
+        })
+    except Exception as e:
+        logger.error(f"api_upcoming_events error: {e}", exc_info=True)
+        return jsonify({'error': str(e), 'days': days, 'total_events': 0, 'groups': []}), 500
+
+
+@app.route('/api/view-source-file')
+def api_view_source_file():
+    """Serve a raw archive XML file for a given snapshot id."""
+    import glob as _glob
+    from config import ARCHIVE_DIR
+    from pathlib import Path as _Path
+
+    try:
+        snapshot_id = request.args.get('id', '').strip()
+        if not snapshot_id or not snapshot_id.isdigit():
+            return 'Invalid id', 400
+
+        conn = get_db_connection()
+        cursor = conn.cursor()
+        cursor.execute(
+            "SELECT pub_date, source_file FROM raw_5min_snapshots WHERE id = ?",
+            [int(snapshot_id)]
+        )
+        row = cursor.fetchone()
+        conn.close()
+
+        if not row:
+            return 'Not found', 404
+
+        pub_date_val, source_file_name = row[0], row[1]
+        if not source_file_name:
+            return 'No source file recorded for this snapshot', 404
+
+        # Derive the date directory from pub_date
+        if isinstance(pub_date_val, datetime):
+            pub_d = pub_date_val.date()
+        else:
+            pub_d = pub_date_val
+
+        archive_root = _Path(ARCHIVE_DIR).resolve()
+        date_dir = archive_root / 'by_date' / str(pub_d.year) / f'{pub_d.month:02d}' / f'{pub_d.day:02d}'
+
+        # Files in archive are timestamped: "Board_Meetings.xml" → "Board_Meetings_HHMMSS.xml"
+        stem = _Path(source_file_name).stem
+        ext  = _Path(source_file_name).suffix or '.xml'
+
+        candidates = sorted(date_dir.glob(f'{stem}_*{ext}'))
+        # Also check exact match (non-timestamped)
+        exact = date_dir / source_file_name
+        if exact.is_file():
+            candidates = [exact] + candidates
+
+        if not candidates:
+            return f'Source file not found in archive for {pub_d}', 404
+
+        file_path = candidates[0]
+        # Security: must remain inside archive_root
+        if not str(file_path.resolve()).startswith(str(archive_root)):
+            return 'Forbidden', 403
+
+        with open(file_path, 'r', encoding='utf-8', errors='replace') as fh:
+            content = fh.read()
+        return Response(
+            content,
+            mimetype='text/xml',
+            headers={'Content-Disposition': f'inline; filename="{file_path.name}"'}
+        )
+    except Exception as e:
+        logger.error(f"api_view_source_file error: {e}", exc_info=True)
+        return str(e), 500
+
 
 @app.errorhandler(404)
 def not_found(error):

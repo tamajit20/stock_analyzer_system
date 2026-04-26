@@ -16,6 +16,10 @@ flask>=3.0.0                     # Dashboard web server
 
 # Filing content extraction
 pdfplumber>=0.10.0               # PDF text extraction
+pytesseract>=0.3.10             # OCR wrapper for image-based PDFs (requires Tesseract binary)
+                                 # Windows binary: https://github.com/UB-Mannheim/tesseract/wiki
+                                 # Install to default path: C:\Program Files\Tesseract-OCR\tesseract.exe
+Pillow>=9.0.0                   # Image handling for OCR
 
 # Utilities
 python-dotenv>=1.0.0            # Environment variables

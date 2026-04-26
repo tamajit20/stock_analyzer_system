@@ -518,6 +518,11 @@ class DataAggregator:
             )
             deleted["archive_weekly"] = cur.rowcount
 
+            # Clean up past events from upcoming_events (separate table with its own lifecycle)
+            from database.models_sqlserver import UpcomingEventsModel
+            evt_model = UpcomingEventsModel(self.db)
+            deleted["upcoming_events"] = evt_model.cleanup_past_events()
+
             self.db.commit()
             logger.info(f"  Retention cleanup: {deleted}")
         except Exception as e:

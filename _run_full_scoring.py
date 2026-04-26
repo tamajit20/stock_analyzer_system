@@ -18,7 +18,8 @@ print(f"SANITY CHECK — 360ONE score={_test_score:.2f}  breakdown_empty={not _t
 
 signal_model = SignalModel(db)
 
-# All symbols in company_master that have recent activity
+# All symbols to score: active symbols PLUS any that already have a today's row
+# (so nightly rows from before a config change get overwritten, not left stale)
 rows = db.fetch_all("""
     SELECT DISTINCT s.symbol
     FROM raw_5min_snapshots s
@@ -28,6 +29,10 @@ rows = db.fetch_all("""
     FROM archive_daily a
     INNER JOIN company_master cm ON cm.symbol = a.symbol
     WHERE a.date >= DATEADD(DAY, -90, GETDATE())
+    UNION
+    SELECT DISTINCT sh.symbol
+    FROM signal_history sh
+    WHERE CAST(sh.signal_time AS DATE) = CAST(GETDATE() AS DATE)
 """)
 symbols = [r['symbol'] for r in rows]
 total = len(symbols)
@@ -40,6 +45,14 @@ for _s in symbols[:3]:
     print(f"  PRE-LOOP {_s}: score={_sc:.2f}  empty={not _bd}")
 
 
+# Symbols that already have today's row — must be reset even if no data now
+# (prevents stale high scores from a config-change re-run being left behind)
+symbols_with_today_row = set(
+    r['symbol'] for r in db.fetch_all(
+        "SELECT DISTINCT symbol FROM signal_history WHERE CAST(signal_time AS DATE) = CAST(GETDATE() AS DATE)"
+    )
+)
+
 stats = {"scored": 0, "skipped": 0, "errors": 0,
          "strong_buy": 0, "buy": 0, "hold": 0, "watch": 0, "neutral": 0}
 
@@ -48,7 +61,16 @@ for i, symbol in enumerate(symbols):
     try:
         score, breakdown = scorer.calculate_total_score(symbol)
         if score == 0 and not breakdown:
-            stats["skipped"] += 1
+            # No data — but if a today's row exists with an old signal, reset it to NEUTRAL
+            if symbol in symbols_with_today_row:
+                signal_model.upsert_daily_score(
+                    symbol=symbol, score=0, signal_type="NEUTRAL",
+                    breakdown={}, prediction="No clear signal", timeline="N/A",
+                )
+                stats["scored"] += 1
+                stats["neutral"] += 1
+            else:
+                stats["skipped"] += 1
             continue
 
         if score >= SIGNAL_THRESHOLDS.get("strong_signal", 85):

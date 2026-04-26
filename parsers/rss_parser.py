@@ -347,10 +347,23 @@ class DataExtractor:
 
         if "dividend" in description_lower:
             data["corporate_action"] = "DIVIDEND"
-            # Try to extract dividend amount
-            match = re.search(r"rs\.?\s*([\d.]+)", description_lower)
-            if match:
-                data["dividend_announced"] = float(match.group(1))
+            # Try to extract dividend per-share amount using context-aware patterns.
+            # Avoid matching unrelated Rs. figures (face value, fees, etc.) by requiring
+            # dividend-amount context (per share, per equity, dividend of/@ Rs.).
+            div_patterns = [
+                r'dividend\s+(?:of\s+|@\s*|at\s+)?(?:rs\.?|₹)\s*([\d,.]+)\s*(?:per|/)',
+                r'(?:rs\.?|₹)\s*([\d,.]+)\s+per\s+(?:equity\s+)?share',
+                r'(?:rs\.?|₹)\s*([\d,.]+)\s+(?:per\s+equity|each)',
+                r'(?:rs\.?|₹)\s*([\d,.]+)\s*/-\s*per',
+            ]
+            for div_pattern in div_patterns:
+                div_match = re.search(div_pattern, description_lower)
+                if div_match:
+                    try:
+                        data["dividend_announced"] = float(div_match.group(1).replace(',', ''))
+                    except ValueError:
+                        pass
+                    break
 
         elif "bonus" in description_lower:
             data["corporate_action"] = "BONUS"

@@ -90,21 +90,43 @@ html, body {
 
 /* ─── Left Sidebar Navigation ────────────────────────────────────────────── */
 .sidebar-nav {
-    width: 120px;
-    min-width: 120px;
+    width: 148px;
+    min-width: 148px;
     background: white;
     border-right: 1px solid var(--border);
     display: flex;
     flex-direction: column;
-    padding: 8px 0;
+    padding: 8px 0 16px 0;
     overflow-y: auto;
     flex-shrink: 0;
+}
+
+.nav-group {
+    display: flex;
+    flex-direction: column;
+    margin-bottom: 4px;
+}
+
+.nav-group-label {
+    display: block;
+    padding: 10px 12px 4px 12px;
+    font-size: 0.65rem;
+    font-weight: 700;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    color: #9ca3af;
+    user-select: none;
+}
+
+.nav-group + .nav-group {
+    border-top: 1px solid #f0f0f0;
+    margin-top: 2px;
 }
 
 .tab-btn {
     display: block;
     width: 100%;
-    padding: 9px 12px;
+    padding: 7px 12px 7px 14px;
     border: none;
     background: transparent;
     cursor: pointer;
@@ -914,21 +936,18 @@ html, body {
 
 /* Notification config panel */
 .notif-config-panel {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 16px;
-    padding: 12px 20px;
+    padding: 12px 20px 14px 20px;
     background: #f9fafb;
     border-bottom: 1px solid var(--border);
 }
 .notif-config-title {
-    font-size: 0.78rem;
-    font-weight: 600;
+    font-size: 0.72rem;
+    font-weight: 700;
     color: #6b7280;
     text-transform: uppercase;
-    letter-spacing: 0.04em;
-    margin-right: 4px;
+    letter-spacing: 0.05em;
+    display: block;
+    margin-bottom: 4px;
 }
 .notif-toggle-label {
     display: flex;
@@ -972,8 +991,74 @@ html, body {
     color: #ef4444;
 }
 
+/* Preferences toggle button */
+.notif-prefs-toggle-btn {
+    padding: 3px 10px;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    background: white;
+    color: #6b7280;
+    font-size: 0.78rem;
+    cursor: pointer;
+    transition: all 0.15s;
+}
+.notif-prefs-toggle-btn:hover,
+.notif-prefs-toggle-btn.active {
+    background: #eff6ff;
+    border-color: var(--primary);
+    color: var(--primary);
+}
 
-.notification-item {
+/* Preferences panel */
+.notif-prefs-panel {
+    background: #f8fafc;
+    border: 1px solid #e2e8f0;
+    border-radius: 8px;
+    padding: 14px 16px;
+    margin-bottom: 12px;
+}
+.notif-prefs-grid {
+    display: flex;
+    gap: 32px;
+    flex-wrap: wrap;
+}
+.notif-prefs-group {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    min-width: 190px;
+}
+.notif-prefs-group-title {
+    font-size: 0.72rem;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    color: #6b7280;
+    margin-bottom: 4px;
+}
+.notif-pref-row {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    font-size: 0.82rem;
+    color: #374151;
+    cursor: pointer;
+    user-select: none;
+}
+.notif-pref-row input[type="checkbox"] {
+    width: 14px;
+    height: 14px;
+    cursor: pointer;
+    accent-color: var(--primary);
+}
+.notif-pref-row:hover { color: var(--primary); }
+.pref-strong-buy { color: #166534; }
+.pref-buy        { color: #1d4ed8; }
+.pref-hold       { color: #854d0e; }
+.pref-watch      { color: #4b5563; }
+.pref-sell       { color: #991b1b; }
+
+
     padding: 16px 20px;
     border-bottom: 1px solid var(--border);
     cursor: pointer;
@@ -1371,6 +1456,17 @@ html, body {
 .it-title { color: #334155; max-width: 260px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .it-link  { color: #3b82f6; text-decoration: none; }
 .it-link:hover { text-decoration: underline; }
+.it-section-label {
+    font-size: 0.72rem;
+    font-weight: 600;
+    color: #0369a1;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    margin-bottom: 3px;
+    padding: 0 2px;
+}
+/* Order win row highlight in sub-tables (Top Stocks / Recent Movers) */
+.order-win-row { background: rgba(14,165,233,0.07); }
 
 /* Inline highlight chips shown on the main signal score row */
 .stock-name-cell { font-size: 0.9rem; }
@@ -1395,6 +1491,7 @@ html, body {
 .sh-fin          { background: rgba(16,185,129,0.12);  color: #059669; }
 .sh-fin-rev      { background: rgba(16,185,129,0.07);  color: #047857; }
 .sh-filing       { background: rgba(59,130,246,0.12);  color: #2563eb; }
+.sh-order-win    { background: rgba(14,165,233,0.13);  color: #0369a1; }
 
 
 @media (max-width: 768px) {
@@ -2403,3 +2500,117 @@ html, body {
     font-size: 0.72rem;
     color: #64748b;
 }
+
+
+/* ============================================================================
+   UPCOMING EVENTS TAB
+   ============================================================================ */
+
+/* Day-group header row styles (reused by table rows) */
+.ue-day-today {
+    background: #fef2f2;
+    color: #dc2626;
+}
+
+.ue-day-tomorrow {
+    background: #fff7ed;
+    color: #d97706;
+}
+
+.ue-count-chip {
+    margin-left: 8px;
+    background: #e5e7eb;
+    color: #374151;
+    font-size: 0.75rem;
+    font-weight: 600;
+    padding: 2px 8px;
+    border-radius: 12px;
+    vertical-align: middle;
+}
+
+.ue-day-today .ue-count-chip {
+    background: #fee2e2;
+    color: #dc2626;
+}
+
+/* Scroll wrapper */
+.ue-scroll-wrap {
+    overflow-x: auto;
+    overflow-y: auto;
+    max-height: 70vh;
+    border: 1px solid #e2e8f0;
+    border-radius: 6px;
+}
+
+/* Table */
+.ue-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 0.82rem;
+    min-width: 900px;
+}
+
+.ue-table th {
+    position: sticky;
+    top: 0;
+    z-index: 2;
+    text-align: left;
+    padding: 6px 10px;
+    background: #f1f5f9;
+    color: #374151;
+    font-weight: 700;
+    border-bottom: 2px solid #e2e8f0;
+    white-space: nowrap;
+}
+
+.ue-table td {
+    padding: 6px 10px;
+    border-bottom: 1px solid #f0f0f0;
+    vertical-align: middle;
+}
+
+.ue-event-row:hover td { background: #f8fafc; }
+.ue-event-row.ue-row-today td { background: #fffbeb; }
+
+/* Day-group header rows */
+.ue-day-row td {
+    padding: 8px 10px;
+    font-weight: 700;
+    font-size: 0.83rem;
+    background: #f3f4f6;
+    color: #374151;
+}
+
+.ue-day-row.ue-day-today td {
+    background: #fef2f2;
+    color: #dc2626;
+}
+
+.ue-day-row.ue-day-tomorrow td {
+    background: #fff7ed;
+    color: #d97706;
+}
+
+/* Cell styles */
+.ue-td-date    { white-space: nowrap; font-weight: 600; color: #1e293b; }
+.ue-td-time    { white-space: nowrap; color: #4b5563; font-size: 0.78rem; }
+.ue-td-symbol  { font-weight: 700; color: #1e293b; white-space: nowrap; }
+.ue-td-company { color: #374151; max-width: 200px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ue-td-agenda  { color: #6b7280; max-width: 220px; }
+.ue-td-announced { white-space: nowrap; color: #9ca3af; font-size: 0.75rem; }
+
+.ue-type-badge {
+    font-size: 0.72rem;
+    font-weight: 600;
+    padding: 2px 7px;
+    border-radius: 10px;
+    white-space: nowrap;
+}
+
+.ue-link {
+    color: #6b7280;
+    font-size: 1em;
+    text-decoration: none;
+    line-height: 1;
+}
+.ue-link:hover { color: #3b82f6; }

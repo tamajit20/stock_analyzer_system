@@ -13,6 +13,11 @@ RUN apt-get update \
         apt-transport-https \
         ca-certificates \
         gcc \
+        # Tesseract OCR — for image-based PDF financial filings
+        tesseract-ocr \
+        tesseract-ocr-eng \
+        # Image rendering support for pdfplumber OCR page export
+        libpoppler-cpp-dev \
     && curl -fsSL https://packages.microsoft.com/keys/microsoft.asc \
         | gpg --dearmor -o /usr/share/keyrings/microsoft-prod.gpg \
     && echo "deb [arch=amd64 signed-by=/usr/share/keyrings/microsoft-prod.gpg] \

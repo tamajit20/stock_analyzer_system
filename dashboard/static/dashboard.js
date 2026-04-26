@@ -13,6 +13,7 @@ const TAB_TO_TABLE = {
     'file-issues':    'fileIssues',
     'alerts':         null,  // handled separately by updateAlerts()
     'jobs':           null,  // handled separately by loadJobStatus()
+    'upcoming-events': null, // handled separately by loadUpcomingEvents()
 };
 
 let activeTab = 'entries';  // matches the default active tab-btn in HTML
@@ -35,6 +36,7 @@ const API = {
     sectorSummary: '/api/sector-summary',
     jobStatus: '/api/job-status',
     triggerJob: '/api/trigger',
+    upcomingEvents: '/api/upcoming-events',
 };
 
 // Pagination state for each table
@@ -135,6 +137,7 @@ function refreshActiveTabData() {
     else if (activeTab === 'alerts') updateAlerts();
     else if (activeTab === 'jobs') loadJobStatus();
     else if (activeTab === 'active-signals') loadActiveSignals();
+    else if (activeTab === 'upcoming-events') loadUpcomingEvents();
 }
 
 // Pagination helpers
@@ -422,7 +425,10 @@ async function updateAll() {
         const activeTableKey = TAB_TO_TABLE[activeTab];
         const tabRefresh = (activeTableKey && !searchState[activeTableKey])
             ? [updateTableData(activeTableKey)]
-            : (activeTab === 'alerts' ? [updateAlerts()] : (activeTab === 'jobs' ? [loadJobStatus()] : []));
+            : (activeTab === 'alerts' ? [updateAlerts()]
+               : (activeTab === 'jobs' ? [loadJobStatus()]
+                  : (activeTab === 'active-signals' ? [loadActiveSignals()]
+                     : (activeTab === 'upcoming-events' ? [loadUpcomingEvents()] : []))));
 
         await Promise.all([...always, ...tabRefresh]);
         updateLastUpdate();
@@ -689,15 +695,7 @@ async function loadRecentMoverEntries(symbol) {
             <thead><tr>
                 <th>Category</th><th>Source</th><th>File</th><th>Title</th><th>Description</th><th>Link</th><th>Pub Date</th>
             </tr></thead>
-            <tbody>${entries.map(e => `<tr>
-                <td>${filingBadge(e.filing_category, e.filing_score)}</td>
-                <td>${sourceBadge(e.source)}</td>
-                <td><small>${escapeHtml(e.source_file || '')}</small></td>
-                <td>${escapeHtml(e.title)}</td>
-                <td class="desc-cell" title="${escapeHtml(e.description)}">${escapeHtml(e.description)}</td>
-                <td>${e.link ? `<a href="${escapeHtml(e.link)}" target="_blank" rel="noopener noreferrer">View Filing</a>` : '-'}</td>
-                <td class="date-cell">${formatDate(e.pub_date || e.fetch_time)}</td>
-            </tr>`).join('')}</tbody></table>`;
+            <tbody>${entries.map(_entryRowHtml).join('')}</tbody></table>`;
         container.innerHTML = html;
         stockEntriesCache[symbol] = html;
     } catch (error) {
@@ -705,6 +703,21 @@ async function loadRecentMoverEntries(symbol) {
     }
 }
 // ─────────────────────────────────────────────────────────────────────────────
+
+// Shared helper: render one filing sub-row with order win highlighting
+function _entryRowHtml(e) {
+    const owCls = (e.filing_category || '').toLowerCase().includes('order win') ? ' class="order-win-row"' : '';
+    const linkCell = e.link ? `<a href="${escapeHtml(e.link)}" target="_blank" rel="noopener noreferrer">View Filing</a>` : '-';
+    return `<tr${owCls}>
+        <td>${filingBadge(e.filing_category, e.filing_score)}</td>
+        <td>${sourceBadge(e.source)}</td>
+        <td><small>${escapeHtml(e.source_file || '')}</small></td>
+        <td>${escapeHtml(e.title)}</td>
+        <td class="desc-cell" title="${escapeHtml(e.description)}">${escapeHtml(e.description)}</td>
+        <td>${linkCell}</td>
+        <td class="date-cell">${formatDate(e.pub_date || e.fetch_time)}</td>
+    </tr>`;
+}
 
 async function toggleStockDetail(symbol) {
     const detailId = 'stock-' + symbol;
@@ -764,15 +777,7 @@ async function loadStockEntries(symbol) {
             <thead><tr>
                 <th>Category</th><th>Source</th><th>File</th><th>Title</th><th>Description</th><th>Link</th><th>Pub Date</th>
             </tr></thead>
-            <tbody>${entries.map(e => `<tr>
-                <td>${filingBadge(e.filing_category, e.filing_score)}</td>
-                <td>${sourceBadge(e.source)}</td>
-                <td><small>${escapeHtml(e.source_file || '')}</small></td>
-                <td>${escapeHtml(e.title)}</td>
-                <td class="desc-cell" title="${escapeHtml(e.description)}">${escapeHtml(e.description)}</td>
-                <td>${e.link ? `<a href="${escapeHtml(e.link)}" target="_blank" rel="noopener noreferrer">View Filing</a>` : '-'}</td>
-                <td class="date-cell">${formatDate(e.pub_date || e.fetch_time)}</td>
-            </tr>`).join('')}</tbody></table>`;
+            <tbody>${entries.map(_entryRowHtml).join('')}</tbody></table>`;
         container.innerHTML = html;
         stockEntriesCache[symbol] = html;
     } catch (error) {
@@ -947,8 +952,40 @@ function signalHighlights(s) {
         chips.push(`<span class="sh-chip sh-filing">${cnt}filings · best ${filBestM[1]}${avg}</span>`);
     }
 
+    // ── Order Wins ────────────────────────────────────────────────────────────
+    const ows = r.order_wins || [];
+    if (ows.length > 0) {
+        const best = ows[0];
+        chips.push(`<span class="sh-chip sh-order-win">&#x1F4E6; ${escapeHtml(best.category)}</span>`);
+    }
+
     if (!chips.length) return '';
     return `<div class="signal-highlights">${chips.join('')}</div>`;
+}
+
+function renderOrderWinsTable(orderWins) {
+    if (!orderWins || orderWins.length === 0) return '';
+    const rows = orderWins.map(ow => {
+        const desc = ow.description
+            ? escapeHtml(ow.description).substring(0, 140) + (ow.description.length > 140 ? '\u2026' : '')
+            : '\u2014';
+        const linkCell = ow.link
+            ? `<a href="${escapeHtml(ow.link)}" target="_blank" rel="noopener noreferrer" class="it-link">View Filing</a>`
+            : '\u2014';
+        return `<tr>
+            <td class="it-date">${escapeHtml(ow.date || '')}</td>
+            <td>${filingBadge(ow.category, ow.score)}</td>
+            <td class="it-title">${desc}</td>
+            <td>${linkCell}</td>
+        </tr>`;
+    }).join('');
+    return `<div class="it-wrap">
+        <div class="it-section-label">Order Wins detected</div>
+        <table class="it-table">
+            <thead><tr><th>Date</th><th>Category</th><th>Description</th><th>Filing</th></tr></thead>
+            <tbody>${rows}</tbody>
+        </table>
+    </div>`;
 }
 
 function renderInsiderTradesTable(trades) {
@@ -1007,7 +1044,9 @@ function renderSignalReasons(s) {
         // Extra content per card type
         const extraHtml = (c.key === 'insider')
             ? renderInsiderTradesTable(r.insider_trades)
-            : '';
+            : (c.key === 'filing')
+                ? renderOrderWinsTable(r.order_wins)
+                : '';
         return `<div class="signal-reason-card">
             <div class="reason-header">
                 <span class="reason-label" style="color:${c.color}">${c.label}</span>
@@ -1090,17 +1129,114 @@ function updateLastUpdate() {
     document.getElementById('lastUpdate').textContent = new Date().toLocaleTimeString();
 }
 
+// ── Notification Preferences ─────────────────────────────────────────────────
+const NOTIF_PREFS_KEY = 'notif_prefs_v1';
+
+// All known pref keys with defaults
+const NOTIF_PREF_DEFAULTS = {
+    event_board_meeting: true,
+    event_financial_results: true,
+    event_dividend: true,
+    event_investor_meet: true,
+    event_corporate_action: true,
+    event_proximity: true,
+    signal_strong_buy: true,
+    signal_buy: true,
+    signal_hold: true,
+    signal_watch: true,
+    signal_sell: true,
+};
+
+function loadNotifPrefs() {
+    try {
+        const raw = localStorage.getItem(NOTIF_PREFS_KEY);
+        if (!raw) return { ...NOTIF_PREF_DEFAULTS };
+        return { ...NOTIF_PREF_DEFAULTS, ...JSON.parse(raw) };
+    } catch (e) { return { ...NOTIF_PREF_DEFAULTS }; }
+}
+
+function saveNotifPrefs(prefs) {
+    try { localStorage.setItem(NOTIF_PREFS_KEY, JSON.stringify(prefs)); } catch (e) {}
+}
+
+// Maps notification title patterns → pref key
+function notifMatchesPref(n, prefs) {
+    const title = (n.title || '').toLowerCase();
+    const type  = (n.type  || '').toLowerCase();
+
+    // Signal alerts (inserted by signal scorer with notif_type = signal)
+    if (type === 'signal' || title.includes('strong buy'))  { return prefs.signal_strong_buy; }
+    if (title.includes('buy'))                              { return prefs.signal_buy; }
+    if (title.includes('hold'))                             { return prefs.signal_hold; }
+    if (title.includes('watch'))                            { return prefs.signal_watch; }
+    if (title.includes('sell') || title.includes('exit'))   { return prefs.signal_sell; }
+
+    // Proximity alerts (⏰ prefix)
+    if (title.startsWith('⏰') || title.includes('⏰'))     { return prefs.event_proximity; }
+
+    // Event alerts by category keyword in title
+    if (title.includes('board meeting'))                    { return prefs.event_board_meeting; }
+    if (title.includes('financial results'))                { return prefs.event_financial_results; }
+    if (title.includes('dividend'))                         { return prefs.event_dividend; }
+    if (title.includes('investor meet'))                    { return prefs.event_investor_meet; }
+    if (title.includes('corporate action') || title.includes('stock split') || title.includes('buyback')) {
+        return prefs.event_corporate_action;
+    }
+
+    // Default: show everything not matched above
+    return true;
+}
+
+function initNotifPrefsPanel() {
+    const toggleBtn = document.getElementById('notifPrefsToggleBtn');
+    const panel     = document.getElementById('notifPrefsPanel');
+    if (!toggleBtn || !panel) return;
+
+    // Load current prefs into checkboxes
+    const prefs = loadNotifPrefs();
+    panel.querySelectorAll('.notif-pref-cb').forEach(cb => {
+        const key = cb.dataset.pref;
+        if (key in prefs) cb.checked = prefs[key];
+    });
+
+    // Toggle panel open/close
+    toggleBtn.addEventListener('click', () => {
+        const isOpen = panel.style.display !== 'none';
+        panel.style.display = isOpen ? 'none' : 'block';
+        toggleBtn.classList.toggle('active', !isOpen);
+    });
+
+    // Save on change & re-render; also sync modal checkboxes
+    panel.addEventListener('change', (e) => {
+        if (!e.target.classList.contains('notif-pref-cb')) return;
+        const prefs = loadNotifPrefs();
+        prefs[e.target.dataset.pref] = e.target.checked;
+        saveNotifPrefs(prefs);
+        // Sync matching checkbox in modal
+        const sibling = document.querySelector(
+            `#notificationModal .notif-pref-cb[data-pref="${e.target.dataset.pref}"]`);
+        if (sibling) sibling.checked = e.target.checked;
+        updateAlerts();  // re-render with new filter
+    });
+}
+
 async function updateAlerts() {
     try {
-        const response = await fetch(API.alerts + '?limit=100');
+        const response = await fetch(API.alerts + '?limit=200');
         const data = await response.json();
         const container = document.getElementById('alertsContainer');
         if (!data.notifications || data.notifications.length === 0) {
             container.innerHTML = '<div class="loading">No notifications yet</div>';
             return;
         }
-        container.innerHTML = data.notifications.map(n => {
-            const typeIcon = {success:'✓', error:'✕', warning:'⚠', info:'ℹ', signal:'📈', issue:'🔴'}[n.type] || '●';
+        const prefs = loadNotifPrefs();
+        const filtered = data.notifications.filter(n => notifMatchesPref(n, prefs));
+        if (filtered.length === 0) {
+            container.innerHTML = '<div class="loading">No notifications match your current preferences.</div>';
+            return;
+        }
+        container.innerHTML = filtered.map(n => {
+            const typeIcon = {success:'✓', error:'✕', warning:'⚠', info:'ℹ', signal:'📈', issue:'🔴', alert:'🔔'}[n.type] || '●';
             const typeClass = n.type || 'info';
             return `<div class="notif-history-item notif-type-${escapeHtml(typeClass)}">
                 <span class="notif-history-icon">${typeIcon}</span>
@@ -1615,10 +1751,10 @@ function _renderCdmHoldings(symbol, data) {
     el.innerHTML = '';
 
     const snap = data.holdings_snapshot;
-    const trend = (data.holdings_trend || []).slice().reverse();
+    const history = data.holdings_history || [];
     const insiders = data.insider_recent || [];
 
-    // Holdings snapshot donut + trend line
+    // Holdings snapshot donut
     const holdingDiv = document.createElement('div');
     holdingDiv.className = 'cdm-holdings-row';
 
@@ -1628,7 +1764,7 @@ function _renderCdmHoldings(symbol, data) {
     if (snap && (snap.fii !== null || snap.dii !== null || snap.promoter !== null)) {
         const fii = snap.fii || 0, dii = snap.dii || 0, promo = snap.promoter || 0;
         const pub = Math.max(0, 100 - fii - dii - promo);
-        donutWrap.innerHTML = `<div class="cdm-chart-title">Shareholding Pattern</div>
+        donutWrap.innerHTML = `<div class="cdm-chart-title">Current Shareholding Pattern</div>
             <canvas id="cdmHoldDonut"></canvas>
             <div class="cdm-holdings-legend">
                 <div class="cdm-legend-item"><span class="cdm-legend-dot" style="background:#3b82f6"></span>Promoter: ${_cdmFmt(promo)}%</div>
@@ -1661,27 +1797,86 @@ function _renderCdmHoldings(symbol, data) {
         el.appendChild(holdingDiv);
     }
 
-    // FII trend chart
-    if (trend.length > 1) {
+    // Shareholding history multi-line chart (Promoter / FII / DII / Public)
+    if (history.length > 0) {
         const trendWrap = document.createElement('div');
         trendWrap.className = 'cdm-chart-wrap';
         trendWrap.style.marginTop = '14px';
-        trendWrap.innerHTML = '<div class="cdm-chart-title">FII Holding Trend (last 90 days)</div><canvas id="cdmFiiTrend"></canvas>';
+
+        // Build change summary if we have >= 2 data points
+        let changeSummary = '';
+        if (history.length >= 2) {
+            const first = history[0], last = history[history.length - 1];
+            const _delta = (key) => {
+                const v1 = first[key], v2 = last[key];
+                if (v1 == null || v2 == null) return null;
+                return (v2 - v1).toFixed(2);
+            };
+            const _deltaHtml = (label, d) => {
+                if (d === null) return '';
+                const num = parseFloat(d);
+                const cls = num > 0 ? 'cdm-pos' : num < 0 ? 'cdm-neg' : '';
+                const sign = num > 0 ? '+' : '';
+                return `<span style="margin-right:12px"><b>${label}:</b> <span class="${cls}">${sign}${d}%</span></span>`;
+            };
+            changeSummary = `<div style="font-size:0.72rem;color:#94a3b8;margin-bottom:6px">
+                Change (${escapeHtml(first.date ? first.date.slice(0,10) : '')} → ${escapeHtml(last.date ? last.date.slice(0,10) : '')}):
+                ${_deltaHtml('Promoter', _delta('promoter'))}
+                ${_deltaHtml('FII', _delta('fii'))}
+                ${_deltaHtml('DII', _delta('dii'))}
+            </div>`;
+        }
+
+        const titleSuffix = history.length === 1 ? ' (single filing)' : ` (${history.length} filings)`;
+        trendWrap.innerHTML = `<div class="cdm-chart-title">Shareholding History${titleSuffix}</div>${changeSummary}<canvas id="cdmShpTrend"></canvas>`;
         el.appendChild(trendWrap);
 
-        _destroyCdmChart('fiiTrend');
-        _cdmCharts['fiiTrend'] = new Chart(document.getElementById('cdmFiiTrend').getContext('2d'), {
+        const labels = history.map(r => r.date ? r.date.slice(0, 10) : '');
+        const mkDs = (label, key, color, fill) => ({
+            label,
+            data: history.map(r => r[key]),
+            borderColor: color,
+            backgroundColor: fill,
+            borderWidth: 2,
+            pointRadius: history.length <= 6 ? 4 : 2,
+            spanGaps: true,
+            tension: 0.3,
+            fill: false,
+        });
+
+        _destroyCdmChart('shpTrend');
+        _cdmCharts['shpTrend'] = new Chart(document.getElementById('cdmShpTrend').getContext('2d'), {
             type: 'line',
             data: {
-                labels: trend.map(r => r.date ? r.date.slice(5) : ''),
-                datasets: [{ label: 'FII %', data: trend.map(r => r.fii), borderColor: '#10b981', backgroundColor: 'rgba(16,185,129,0.08)', borderWidth: 2, pointRadius: 2, fill: true, tension: 0.3 }]
+                labels,
+                datasets: [
+                    mkDs('Promoter', 'promoter', '#3b82f6', 'rgba(59,130,246,0.07)'),
+                    mkDs('FII',      'fii',      '#10b981', 'rgba(16,185,129,0.07)'),
+                    mkDs('DII',      'dii',      '#f59e0b', 'rgba(245,158,11,0.07)'),
+                    mkDs('Public',   'public',   '#64748b', 'rgba(100,116,139,0.07)'),
+                ]
             },
             options: {
                 responsive: true,
-                plugins: { legend: { display: false } },
+                interaction: { mode: 'index', intersect: false },
+                plugins: {
+                    legend: {
+                        display: true,
+                        labels: { color: '#94a3b8', font: { size: 11 }, boxWidth: 12 }
+                    },
+                    tooltip: {
+                        callbacks: {
+                            label: ctx => ctx.dataset.label + ': ' + (ctx.parsed.y != null ? ctx.parsed.y.toFixed(2) + '%' : '—')
+                        }
+                    }
+                },
                 scales: {
                     x: { ticks: { color: '#64748b', font: { size: 10 }, maxRotation: 45 }, grid: { color: '#1e293b' } },
-                    y: { ticks: { color: '#64748b', font: { size: 10 } }, grid: { color: '#1e293b' } },
+                    y: {
+                        ticks: { color: '#64748b', font: { size: 10 }, callback: v => v + '%' },
+                        grid: { color: '#1e293b' },
+                        min: 0, max: 100,
+                    },
                 }
             }
         });
@@ -1862,6 +2057,8 @@ document.addEventListener('DOMContentLoaded', () => {
 // ─────────────────────────────────────────────────────────────────────────────
 // Wire clear button for Alerts tab
 document.addEventListener('DOMContentLoaded', () => {
+    initNotifPrefsPanel();
+
     const clearBtn = document.getElementById('clearNotifHistoryBtn');
     if (clearBtn) {
         clearBtn.addEventListener('click', async () => {
@@ -1903,6 +2100,9 @@ document.addEventListener('DOMContentLoaded', () => {
         if (btn.dataset.tab === 'active-signals') {
             btn.addEventListener('click', () => loadActiveSignals());
         }
+        if (btn.dataset.tab === 'upcoming-events') {
+            btn.addEventListener('click', () => loadUpcomingEvents());
+        }
     });
 
     // Refresh button inside Active Signals tab pane
@@ -1911,7 +2111,109 @@ document.addEventListener('DOMContentLoaded', () => {
         const asRefresh = asSection.querySelector('.tab-refresh-btn');
         if (asRefresh) asRefresh.addEventListener('click', () => loadActiveSignals());
     }
+
+    // Refresh button and days-input inside Upcoming Events tab pane
+    const ueSection = document.getElementById('tab-upcoming-events');
+    if (ueSection) {
+        const ueRefresh = document.getElementById('upcomingEventsRefreshBtn');
+        if (ueRefresh) ueRefresh.addEventListener('click', () => loadUpcomingEvents());
+        const ueDays = document.getElementById('upcomingEventsDays');
+        if (ueDays) ueDays.addEventListener('change', () => loadUpcomingEvents());
+    }
 });
+
+// ============================================================================
+// UPCOMING EVENTS
+// ============================================================================
+
+async function loadUpcomingEvents() {
+    const container = document.getElementById('upcomingEventsContainer');
+    const badge = document.getElementById('upcomingEventsTotalBadge');
+    const lastRefEl = document.getElementById('upcomingEventsLastRefreshed');
+    if (!container) return;
+
+    const daysInput = document.getElementById('upcomingEventsDays');
+    const days = Math.min(Math.max(parseInt((daysInput && daysInput.value) || '30', 10) || 30, 1), 60);
+
+    container.innerHTML = '<div class="loading">Loading upcoming events\u2026</div>';
+    if (badge) badge.textContent = '';
+
+    try {
+        const resp = await fetch(`${API.upcomingEvents}?days=${days}`);
+        const data = await resp.json();
+        if (data.error) throw new Error(data.error);
+        if (lastRefEl) lastRefEl.textContent = 'Updated ' + new Date().toLocaleTimeString();
+        if (badge) badge.textContent = data.total_events + ' event' + (data.total_events !== 1 ? 's' : '') + ' found';
+        renderUpcomingEvents(data);
+    } catch (e) {
+        container.innerHTML = `<div class="as-empty">Error loading events: ${escapeHtml(e.message)}</div>`;
+    }
+}
+
+function renderUpcomingEvents(data) {
+    const container = document.getElementById('upcomingEventsContainer');
+    if (!container) return;
+
+    const groups = data.groups || [];
+    if (groups.length === 0) {
+        container.innerHTML = '<div class="as-empty">No upcoming corporate events found in the selected window.</div>';
+        return;
+    }
+
+    const TYPE_COLOR = {
+        'Board Meeting':     '#3b82f6',
+        'Financial Results': '#10b981',
+        'Dividend':          '#f59e0b',
+        'Dividend Ex-Date':  '#f59e0b',
+        'Investor Meet':     '#8b5cf6',
+        'Corporate Action':  '#ef4444',
+        'General Meeting':   '#6b7280',
+    };
+
+    let rows = '';
+    groups.forEach(group => {
+        const isToday    = group.days_away === 0;
+        const isTomorrow = group.days_away === 1;
+        const dayCls = isToday ? 'ue-day-row ue-day-today'
+                     : isTomorrow ? 'ue-day-row ue-day-tomorrow'
+                     : 'ue-day-row';
+        rows += `<tr class="${dayCls}">
+            <td colspan="9">${escapeHtml(group.label)}<span class="ue-count-chip">${group.events.length}</span></td>
+        </tr>`;
+        group.events.forEach(ev => {
+            const color    = TYPE_COLOR[ev.event_type] || '#6b7280';
+            const rowCls   = ev.is_today ? 'ue-event-row ue-row-today' : 'ue-event-row';
+            const dateDisp = ev.event_date ? ev.event_date.replace(/(\d{4})-(\d{2})-(\d{2})/, (_, y, m, d) => {
+                const MONTHS = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+                return d + ' ' + (MONTHS[parseInt(m,10)-1] || m) + ' ' + y;
+            }) : '—';
+            const startTimeDisp = ev.event_time ? escapeHtml(ev.event_time) : '—';
+            const endTimeDisp   = ev.event_end_time ? escapeHtml(ev.event_end_time) : '—';
+            const linkHtml = ev.link
+                ? `<a href="${escapeHtml(ev.link)}" target="_blank" rel="noopener" class="ue-link" title="View filing">&#8599;</a>`
+                : '';
+            rows += `<tr class="${rowCls}">
+                <td class="ue-td-date">${dateDisp}</td>
+                <td class="ue-td-time">${startTimeDisp}</td>
+                <td class="ue-td-time">${endTimeDisp}</td>
+                <td class="ue-td-symbol">${escapeHtml(ev.symbol)}</td>
+                <td class="ue-td-company" title="${escapeHtml(ev.company)}">${escapeHtml(ev.company)}</td>
+                <td><span class="ue-type-badge" style="background:${color}20;color:${color}">${escapeHtml(ev.event_type)}</span></td>
+                <td class="ue-td-agenda">${escapeHtml(ev.agenda)}</td>
+                <td class="ue-td-announced">${escapeHtml(ev.announced_date)}</td>
+                <td>${linkHtml}</td>
+            </tr>`;
+        });
+    });
+
+    container.innerHTML = `<div class="ue-scroll-wrap"><table class="ue-table">
+        <thead><tr>
+            <th>Event Date</th><th>Start Time</th><th>End Time</th><th>Symbol</th><th>Company</th>
+            <th>Type</th><th>Details</th><th>Announced</th><th></th>
+        </tr></thead>
+        <tbody>${rows}</tbody>
+    </table></div>`;
+}
 
 function escapeHtml(text) {
     const div = document.createElement('div');

@@ -24,11 +24,13 @@ from config import (
     INSIDER_SCORING,
     FINANCIAL_SCORING,
     FII_SCORING,
+    SHAREHOLDING_SCORING,
     GOVERNANCE_SCORING,
     TIMELINE_WEIGHTS,
     TIMELINE_THRESHOLDS,
     SIGNAL_SCORER_PARAMS,
     DATA_WINDOWS,
+    ORDER_WIN_SCORES,
 )
 import logging
 
@@ -90,6 +92,7 @@ class SignalScorer:
                 "insider": self._calculate_insider_score,
                 "financial": lambda snaps: self._calculate_financial_score(snaps, symbol),
                 "fii": self._calculate_fii_score,
+                "shareholding": lambda snaps: self._calculate_shareholding_score(symbol),
                 "governance": lambda snaps: self._calculate_governance_score(snaps, symbol),
                 "filing": self._calculate_filing_score,
             }
@@ -144,6 +147,43 @@ class SignalScorer:
             final_score = self._apply_timeline_weighting(total_score, symbol, daily_history)
 
             final_score = max(0, min(100, final_score))
+
+            # ── No-catalyst cap ─────────────────────────────────────────────
+            # If all three dynamic/change signals are absent (insider buys,
+            # FII movement, promoter/DII shift), the stock may still be a
+            # quality company but there is NO near-term buy catalyst.  Cap
+            # the score so that pure fundamentals alone cannot reach
+            # STRONG_BUY.  A real catalyst (any of the three) lifts the cap.
+            #
+            # Exception: if the company published a genuinely strong earnings
+            # quarter (financial normalized >= threshold AND filing >= threshold),
+            # raise the cap to no_catalyst_earnings_cap (52) — allowing BUY.
+            # STRONG_BUY (58+) still requires an active dynamic catalyst.
+            _no_catalyst = (
+                scores.get("insider", 0) == 0
+                and scores.get("fii", 0) == 0
+                and scores.get("shareholding", 0) == 0
+            )
+            if _no_catalyst:
+                _fin_norm = scores.get("financial", 0)
+                _fil_norm = scores.get("filing", 0)
+                _fin_min = SIGNAL_SCORER_PARAMS.get("no_catalyst_earnings_exception_fin_min", 70)
+                _fil_min = SIGNAL_SCORER_PARAMS.get("no_catalyst_earnings_exception_fil_min", 70)
+                _earnings_exception = (_fin_norm >= _fin_min and _fil_norm >= _fil_min)
+                if _earnings_exception:
+                    _cap = SIGNAL_SCORER_PARAMS.get("no_catalyst_earnings_cap", 52)
+                    _reason = f"earnings exception (fin={_fin_norm:.0f}>={_fin_min}, fil={_fil_norm:.0f}>={_fil_min})"
+                else:
+                    _cap = SIGNAL_SCORER_PARAMS.get("no_catalyst_score_cap", 39)
+                    _reason = "no catalyst, no strong earnings"
+                if final_score > _cap:
+                    logger.info(
+                        f"No-catalyst cap applied for {symbol}: "
+                        f"{final_score:.1f} → {_cap} [{_reason}]"
+                    )
+                    final_score = float(_cap)
+            # ────────────────────────────────────────────────────────────────
+
             scores["total"] = round(final_score, 2)
             scores["errors"] = errors
             scores["snapshot_count"] = len(recent_snapshots)
@@ -445,6 +485,83 @@ class SignalScorer:
 
         return max(0, min(100, score))
 
+    def _calculate_shareholding_score(self, symbol: str) -> float:
+        """
+        Score based on promoter + DII quarter-on-quarter change.
+        Fetches the 2 most recent rows that have any shareholding data and
+        computes absolute % point changes to determine buy/sell signal strength.
+        """
+        try:
+            rows = self.db.fetch_all("""
+                SELECT TOP 2 promoter_pct, dii_pct, period_date
+                FROM shareholding_history
+                WHERE symbol = ?
+                ORDER BY period_date DESC
+            """, (symbol,))
+        except Exception as e:
+            logger.debug(f"Shareholding score query failed for {symbol}: {e}")
+            return 0
+
+        if not rows:
+            return 0
+
+        latest = rows[0]
+        prev   = rows[1] if len(rows) > 1 else None
+
+        promo_raw = latest.get('promoter_pct')
+        dii_raw   = latest.get('dii_pct')
+        promo = float(promo_raw) if promo_raw is not None else None
+        dii   = float(dii_raw)   if dii_raw   is not None else None
+
+        score = 0.0
+
+        # --- Promoter change score ---
+        if prev is not None:
+            prev_promo_raw = prev.get('promoter_pct')
+            prev_dii_raw   = prev.get('dii_pct')
+
+            if promo is not None and prev_promo_raw is not None:
+                chg = promo - float(prev_promo_raw)
+                if chg >= 2:
+                    score += SHAREHOLDING_SCORING["promoter_increase_2pct_plus"]
+                elif chg >= 1:
+                    score += SHAREHOLDING_SCORING["promoter_increase_1_2pct"]
+                elif chg >= 0.5:
+                    score += SHAREHOLDING_SCORING["promoter_increase_0_5_1pct"]
+                elif chg > 0:
+                    score += SHAREHOLDING_SCORING["promoter_increase_0_0_5pct"]
+                elif chg == 0:
+                    score += SHAREHOLDING_SCORING["promoter_stable"]
+                elif chg >= -1:
+                    score += SHAREHOLDING_SCORING["promoter_decrease_0_1pct"]
+                elif chg >= -2:
+                    score += SHAREHOLDING_SCORING["promoter_decrease_1_2pct"]
+                else:
+                    score += SHAREHOLDING_SCORING["promoter_decrease_2pct_plus"]
+
+            if dii is not None and prev_dii_raw is not None:
+                dii_chg = dii - float(prev_dii_raw)
+                if dii_chg >= 1:
+                    score += SHAREHOLDING_SCORING["dii_increase_1pct_plus"]
+                elif dii_chg > 0:
+                    score += SHAREHOLDING_SCORING["dii_increase_0_1pct"]
+                elif dii_chg == 0:
+                    score += SHAREHOLDING_SCORING["dii_stable"]
+                else:
+                    score += SHAREHOLDING_SCORING["dii_decrease_1pct_plus"]
+
+        # --- Absolute promoter level ---
+        if promo is not None:
+            if promo >= 70:
+                score += SHAREHOLDING_SCORING["promoter_above_70pct"]
+            elif promo >= 50:
+                score += SHAREHOLDING_SCORING["promoter_50_70pct"]
+            elif promo >= 30:
+                score += SHAREHOLDING_SCORING["promoter_30_50pct"]
+            # below 30% → 0 bonus
+
+        return max(-20, score)   # allow negative (promoter selling is a real penalty)
+
     def _calculate_fii_score(self, snapshots: List[Dict]) -> float:
         """Calculate FII scoring (0-100) using change direction + absolute holding level."""
         if not snapshots:
@@ -524,8 +641,8 @@ class SignalScorer:
             gov_score = float(gov_score)
             if gov_score >= 80:
                 score += GOVERNANCE_SCORING.get("governance_high_bonus", 10)
-            elif gov_score >= 60:
-                score += GOVERNANCE_SCORING.get("governance_mid_bonus", 5)
+            elif gov_score >= 70:  # raised from 60 — CIMG affirmation filings score 65 (neutral)
+                score += GOVERNANCE_SCORING.get("governance_mid_bonus", 3)
             elif gov_score < 40:
                 score += GOVERNANCE_SCORING.get("governance_low_penalty", -10)
 
@@ -550,11 +667,14 @@ class SignalScorer:
 
         # --- Dividend scoring as % of face value (de-duped: take MAX across all snapshots) ---
         # BSE and NSE both file the same dividend; take the highest parsed amount to avoid
-        # counting it twice. Flag=1 entries (from PIBM XBRL) are skipped — no amount.
+        # counting it twice. Exclude boolean flag entries (dividend_announced == 1 exactly,
+        # set by PIBM/AGM XBRL with no extracted amount) but include genuine sub-₹1 amounts.
         all_div_values = [
             float(s["dividend_announced"])
             for s in snapshots
-            if s.get("dividend_announced") and float(s["dividend_announced"]) > 1
+            if s.get("dividend_announced")
+            and float(s["dividend_announced"]) > 0
+            and float(s["dividend_announced"]) != 1.0
         ]
         best_dividend = max(all_div_values) if all_div_values else 0
 
@@ -589,8 +709,28 @@ class SignalScorer:
         corp_action = latest.get("corporate_action") or ""
         if corp_action:
             action_lower = corp_action.lower()
-            if "order win" in action_lower or "fund raising" in action_lower or "dividend" in action_lower:
-                _corp_decay = latest.get("_decay_weight", 1.0)
+            _corp_decay = latest.get("_decay_weight", 1.0)
+            if "order win" in action_lower:
+                # Tiered bonus based on the best order win filing_category across all snapshots.
+                # This differentiates a ₹10,000Cr order from a ₹1Cr one.
+                best_ow_score = 0
+                for _s in snapshots:
+                    if "order win" in (_s.get("filing_category") or "").lower():
+                        fs = float(_s.get("filing_score") or 0)
+                        if fs > best_ow_score:
+                            best_ow_score = fs
+                if best_ow_score >= ORDER_WIN_SCORES.get("above_1000cr", 95):
+                    ow_bonus = 15
+                elif best_ow_score >= ORDER_WIN_SCORES.get("100_to_1000cr", 90):
+                    ow_bonus = 12
+                elif best_ow_score >= ORDER_WIN_SCORES.get("10_to_100cr", 80):
+                    ow_bonus = 8
+                elif best_ow_score >= ORDER_WIN_SCORES.get("1_to_10cr", 70):
+                    ow_bonus = 5
+                else:
+                    ow_bonus = GOVERNANCE_SCORING.get("positive_corporate_action_bonus", 5)
+                score += ow_bonus * _corp_decay
+            elif "fund raising" in action_lower or "dividend" in action_lower:
                 score += GOVERNANCE_SCORING.get("positive_corporate_action_bonus", 5) * _corp_decay
 
         return max(0, min(100, score))
@@ -607,19 +747,28 @@ class SignalScorer:
             return 0
 
         # De-dup: BSE and NSE both file the same corporate event.  Group by
-        # base category (e.g. "Dividend - Final (₹24/sh)" → "Dividend") and
-        # keep only the highest decay-weighted score per group.
-        best_per_cat: dict = {}  # base_category → best effective score
+        # base category (e.g. "Dividend - Final (₹24/sh)" → "Dividend").
+        # Track max RAW score and OLDEST (minimum) decay weight separately.
+        # Using the oldest decay ensures a Day-2 duplicate (e.g. NSE filing
+        # the same result a day after BSE) cannot reset the freshness clock —
+        # the event is always aged from when it was FIRST seen.
+        cat_raw: dict = {}    # base_category → max raw filing score
+        cat_decay: dict = {}  # base_category → min (oldest) decay weight
+
         for s in snapshots:
             raw = s.get("filing_score")
             if not raw or float(raw) <= 0:
                 continue
-            eff = float(raw) * s.get("_decay_weight", 1.0)
             base = self._base_category(s.get("filing_category", ""))
-            if base not in best_per_cat or eff > best_per_cat[base]:
-                best_per_cat[base] = eff
+            raw_f = float(raw)
+            decay = s.get("_decay_weight", 1.0)
+            if base not in cat_raw or raw_f > cat_raw[base]:
+                cat_raw[base] = raw_f
+            # Keep oldest (lowest) decay — stale duplicates must not reset freshness
+            if base not in cat_decay or decay < cat_decay[base]:
+                cat_decay[base] = decay
 
-        filing_scores = list(best_per_cat.values())
+        filing_scores = [cat_raw[b] * cat_decay[b] for b in cat_raw]
         if not filing_scores:
             return 0
 
@@ -1083,27 +1232,69 @@ class SignalScorer:
             if violations > 0:
                 gov_parts.append(f"{violations} regulatory violation(s) on record")
             if corp_action:
-                gov_parts.append(f"Corporate action: {corp_action[:80]}")
+                corp_lower = corp_action.lower()
+                if "order win" in corp_lower:
+                    # Show best order win category + description from filing_category
+                    ow_snaps = [
+                        (s.get("filing_category") or "",
+                         float(s.get("filing_score") or 0),
+                         s.get("description") or s.get("title") or "")
+                        for s in snapshots
+                        if "order win" in (s.get("filing_category") or "").lower()
+                    ]
+                    if ow_snaps:
+                        best_ow = max(ow_snaps, key=lambda x: x[1])
+                        ow_cat, ow_score, ow_desc = best_ow
+                        ow_desc_short = (ow_desc[:80] + "...") if len(ow_desc) > 80 else ow_desc
+                        gov_parts.append(
+                            f"Order Win: {ow_cat} (score {ow_score:.0f}/100)"
+                            + (f" — {ow_desc_short}" if ow_desc_short else "")
+                        )
+                    else:
+                        gov_parts.append(f"Corporate action: {corp_action[:80]}")
+                else:
+                    gov_parts.append(f"Corporate action: {corp_action[:80]}")
             if not gov_parts:
                 gov_parts.append("No governance data available")
             reasons["governance"] = "; ".join(gov_parts)
 
             # ── Filing ───────────────────────────────────────────────────────
-            filing_scores_list = [
-                float(s["filing_score"])
+            # Build a rich filing list; collect order wins separately for popup display.
+            filing_snaps = [
+                {
+                    "category": s.get("filing_category") or "",
+                    "score": float(s.get("filing_score") or 0),
+                    "description": s.get("description") or s.get("title") or "",
+                    "date": str(s.get("pub_date") or s.get("fetch_timestamp") or "")[:10],
+                    "link": s.get("link") or "",
+                }
                 for s in snapshots
-                if s.get("filing_score") and float(s["filing_score"]) > 0
+                if s.get("filing_score") and float(s.get("filing_score") or 0) > 0
             ]
+            # Collect order wins de-duped by category (for popup rendering)
+            order_wins: list = []
+            _seen_ow_cats: set = set()
+            for _fs in sorted(filing_snaps, key=lambda x: -x["score"]):
+                if "order win" in _fs["category"].lower() and _fs["category"] not in _seen_ow_cats:
+                    _seen_ow_cats.add(_fs["category"])
+                    order_wins.append(_fs)
+            reasons["order_wins"] = order_wins
+
+            filing_scores_list = [f["score"] for f in filing_snaps]
             if filing_scores_list:
                 best = max(filing_scores_list)
                 avg = sum(filing_scores_list) / len(filing_scores_list)
                 n = len(filing_scores_list)
-                reasons["filing"] = (
+                fil_parts = [
                     f"{n} scored filing{'s' if n > 1 else ''}; "
                     f"Best score {best:.0f}/100, Average {avg:.0f}/100"
-                )
+                ]
+                for _ow in order_wins[:3]:
+                    fil_parts.append(f"Order Win: {_ow['category']} ({_ow['score']:.0f}/100)")
+                reasons["filing"] = "; ".join(fil_parts)
             else:
                 reasons["filing"] = "No significant filings scored in recent data"
+                reasons["order_wins"] = []
 
             # ── Historical ───────────────────────────────────────────────────
             historical = breakdown.get("historical", {})
@@ -1143,6 +1334,7 @@ class SignalScorer:
             for k in ("insider", "financial", "fii", "governance", "filing", "historical"):
                 reasons.setdefault(k, "Error generating explanation")
             reasons.setdefault("insider_trades", [])
+            reasons.setdefault("order_wins", [])
 
         return reasons
 

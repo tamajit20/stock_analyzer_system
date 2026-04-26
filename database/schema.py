@@ -406,6 +406,33 @@ CREATE TABLE IF NOT EXISTS system_log (
 CREATE INDEX IF NOT EXISTS idx_syslog_level ON system_log(log_level);
 CREATE INDEX IF NOT EXISTS idx_syslog_component ON system_log(component);
 CREATE INDEX IF NOT EXISTS idx_syslog_time ON system_log(created_at);
+
+-- ============================================================================
+-- UPCOMING EVENTS
+-- Persistent store for calendar events (board meetings, dividends, etc.)
+-- ============================================================================
+CREATE TABLE IF NOT EXISTS upcoming_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    raw_snapshot_id INTEGER,
+    symbol TEXT NOT NULL,
+    title TEXT,
+    description TEXT,
+    filing_category TEXT,
+    pub_date DATETIME,
+    event_date DATE,
+    event_time TEXT,
+    event_end_time TEXT,
+    dividend_ex_date DATE,
+    link TEXT,
+    corporate_action TEXT,
+    source_file TEXT,
+    filing_content TEXT,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE INDEX IF NOT EXISTS idx_upcoming_symbol ON upcoming_events(symbol);
+CREATE INDEX IF NOT EXISTS idx_upcoming_event_date ON upcoming_events(event_date);
+CREATE INDEX IF NOT EXISTS idx_upcoming_pub_date ON upcoming_events(pub_date);
 """
 
 # SQL for cleanup (to be run periodically)

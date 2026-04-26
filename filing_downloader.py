@@ -16,6 +16,9 @@ def modular_extract_filing_content(url: str) -> str:
     # Skip generic BSE/NSE nav pages — no downloadable content (same as legacy path)
     if 'corporates_act.html' in lower_url or 'corporate-filings-actions' in lower_url:
         return ''
+    # Skip BSE Insider Trading navigation page (HTML, no filing content)
+    if 'insider_trading_new.aspx' in lower_url:
+        return ''
     data = _download(url)
     if not data:
         return ''
@@ -81,9 +84,9 @@ _HEADERS = {
 }
 
 # Max file size to download (10 MB — skip huge annual reports)
-MAX_DOWNLOAD_BYTES = 10 * 1024 * 1024
+MAX_DOWNLOAD_BYTES = 15 * 1024 * 1024
 # Max text to store per filing
-MAX_TEXT_LENGTH = 5000
+MAX_TEXT_LENGTH = 10000
 # Download timeout from config
 TIMEOUT = DOWNLOAD_RETRY["filing_timeout"]
 
@@ -175,12 +178,18 @@ def _extract_pdf_text(pdf_bytes: bytes) -> str:
         pdf = pdfplumber.open(io.BytesIO(pdf_bytes))
         pages_text = []
         
-        # Extract text from first 5 pages only (balance speed vs coverage)
+        # Extract text from first 10 pages (covers most quarterly/annual filings)
         try:
-            for page_num, page in enumerate(pdf.pages[:5]):
+            for page_num, page in enumerate(pdf.pages[:10]):
                 try:
-                    text = page.extract_text()
-                    if text and len(text.strip()) > 10:  # Only use pages with meaningful content
+                    text = page.extract_text() or ''
+                    if len(text.strip()) < 50:
+                        # Possibly an image-only page — try OCR if available
+                        ocr_text = _ocr_page_text(page)
+                        if ocr_text.strip():
+                            text = ocr_text
+                            logger.debug(f"OCR used for PDF page {page_num} ({len(ocr_text)} chars)")
+                    if text and len(text.strip()) > 10:
                         pages_text.append(text)
                 except Exception as page_err:
                     logger.debug(f"Failed to extract page {page_num}: {page_err}")
@@ -202,24 +211,36 @@ def _extract_pdf_text(pdf_bytes: bytes) -> str:
 
 
 def _extract_from_zip(zip_bytes: bytes) -> str:
-    """Extract text from files inside a ZIP archive."""
+    """Extract text from files inside a ZIP archive.
+
+    Also populates _last_pdf_bytes with the largest PDF found in the ZIP so that
+    parse_pdf_financial_data() can run table-aware extraction without re-downloading.
+    """
     try:
         zf = zipfile.ZipFile(io.BytesIO(zip_bytes))
     except zipfile.BadZipFile:
         return ''
-    
+
     texts = []
+    # Track largest PDF for structured financial parsing cache
+    _best_pdf: Optional[bytes] = None
+    _best_pdf_size = 0
+
     for name in zf.namelist():
         try:
             inner = zf.read(name)
         except Exception:
             continue
-        
+
         lower_name = name.lower()
         if lower_name.endswith('.xml'):
             texts.append(_extract_xml_text(inner))
         elif lower_name.endswith('.pdf'):
             texts.append(_extract_pdf_text(inner))
+            # Cache the largest PDF for structured parsing
+            if len(inner) > _best_pdf_size:
+                _best_pdf = inner
+                _best_pdf_size = len(inner)
         elif lower_name.endswith('.zip'):
             # Nested ZIP — one level deep only
             texts.append(_extract_from_zip(inner))
@@ -229,7 +250,12 @@ def _extract_from_zip(zip_bytes: bytes) -> str:
             clean = re.sub(r'<[^>]+>', ' ', html_text)
             clean = re.sub(r'\s+', ' ', clean).strip()
             texts.append(clean[:MAX_TEXT_LENGTH])
-    
+
+    # Expose the best PDF bytes so parse_pdf_financial_data can use them
+    if _best_pdf is not None:
+        _last_pdf_bytes['url'] = '__zip_inner__'
+        _last_pdf_bytes['data'] = _best_pdf
+
     return '\n'.join(t for t in texts if t)[:MAX_TEXT_LENGTH]
 
 
@@ -249,6 +275,9 @@ def extract_filing_content(url: str) -> str:
     # Skip generic BSE/NSE pages — no downloadable content
     if 'corporates_act.html' in lower_url or 'corporate-filings-actions' in lower_url:
         return ''
+    # Skip BSE Insider Trading navigation page (HTML, no filing content)
+    if 'insider_trading_new.aspx' in lower_url:
+        return ''
     data = _download(url)
     if not data:
         return ''
@@ -264,6 +293,8 @@ def extract_filing_content(url: str) -> str:
     elif lower_url.endswith('.zip'):
         return _extract_from_zip(data)
     elif lower_url.endswith('.pdf'):
+        _last_pdf_bytes['url'] = url
+        _last_pdf_bytes['data'] = data
         return _extract_pdf_text(data)
     # Fallback: try to extract all text and log schema
     try:
@@ -282,6 +313,8 @@ def _default_xml_parser(data: bytes, url: str) -> str:
     return _extract_xml_text(data)
 
 def _default_pdf_parser(data: bytes, url: str) -> str:
+    _last_pdf_bytes['url'] = url
+    _last_pdf_bytes['data'] = data
     return _extract_pdf_text(data)
 
 def _default_zip_parser(data: bytes, url: str) -> str:
@@ -461,20 +494,59 @@ def parse_shareholding_xbrl(url: str) -> Optional[dict]:
     if not pct_by_ctx:
         return None
 
-    # Map context names to our fields
+    # Map context names to our fields.
+    # BSE/NSE XBRL SHP context names vary by filing vintage:
+    #   Old format:  ..._PromoterandPromoterGroup_CONTEXTI
+    #   New format:  I_20240331_PromoterAndPromoterGroupMember  (no CONTEXTI)
+    # We drop the strict _contexti requirement and instead PREFER instant
+    # contexts (I_ prefix or _i_ infix) over duration contexts.
     promoter_pct = None
     fii_pct = None
+    dii_pct = None
     public_pct = None
+
+    def _is_instant(ctx_lower: str) -> bool:
+        return (ctx_lower.startswith('i_') or ctx_lower.startswith('i-')
+                or '_i_' in ctx_lower or '_inst' in ctx_lower
+                or '_contexti' in ctx_lower)
 
     for ctx, pct in pct_by_ctx.items():
         ctx_lower = ctx.lower()
-        if 'promoterandpromotergroup' in ctx_lower and '_contexti' in ctx_lower:
-            promoter_pct = pct * 100  # Convert 0.0468 -> 4.68
-        elif ('foreignportfolioinvestor' in ctx_lower or 'institutionsforeign' in ctx_lower) and '_contexti' in ctx_lower:
-            if fii_pct is None or 'institutionsforeign' in ctx_lower:
+        instant = _is_instant(ctx_lower)
+
+        if 'promoterandpromotergroup' in ctx_lower:
+            # The XBRL has both the aggregate context and sub-category contexts
+            # (Trusts, Relatives) that also contain 'promoterandpromotergroup'.
+            # Prefer the exact aggregate context patterns; use any match as fallback.
+            #   Old BSE/NSE: ShareholdingOfPromoterAndPromoterGroup_ContextI
+            #   New NSE:     I_<date>_PromoterAndPromoterGroupMember
+            is_aggregate = ('shareholdingofpromoterandpromotergroup' in ctx_lower
+                            or ctx_lower.endswith('_promoterandpromotergroup_contexti')
+                            or ctx_lower.endswith('_promoterandpromotergroupmember'))
+            candidate = pct * 100  # Values are stored as decimals: 0.4741 -> 47.41%
+            if is_aggregate:
+                # Always take the exact aggregate match (overwrite any fallback)
+                promoter_pct = candidate
+            elif promoter_pct is None:
+                # No aggregate context found yet — store as tentative fallback
+                promoter_pct = candidate
+
+        elif ('foreignportfolioinvestor' in ctx_lower
+              or 'foreigninstitutional' in ctx_lower
+              or 'institutionsforeign' in ctx_lower):
+            if fii_pct is None or instant:
                 fii_pct = pct * 100
-        elif 'publicshareholding' in ctx_lower and '_contexti' in ctx_lower:
-            public_pct = pct * 100
+
+        elif ('domesticinstitutionalinvestor' in ctx_lower
+              or 'institutionsdomestic' in ctx_lower
+              or 'dii' == ctx_lower.split('_')[-1]):
+            # Direct DII context (not always present)
+            if dii_pct is None or instant:
+                dii_pct = pct * 100
+
+        elif 'publicshareholding' in ctx_lower:
+            if public_pct is None or instant:
+                public_pct = pct * 100
 
     # Find symbol
     symbol = None
@@ -490,10 +562,14 @@ def parse_shareholding_xbrl(url: str) -> Optional[dict]:
         result['promoter_holding_percent'] = round(promoter_pct, 2)
     if fii_pct is not None:
         result['fii_holding_percent'] = round(fii_pct, 2)
-    # DII = Public institutional - FII (approximate)
-    if public_pct is not None and fii_pct is not None and promoter_pct is not None:
+
+    # DII: use direct DII context when present, otherwise derive from
+    # public_pct - fii_pct (works when publicshareholding = institutional non-promoter)
+    if dii_pct is not None:
+        result['dii_holding_percent'] = round(dii_pct, 2)
+    elif public_pct is not None and fii_pct is not None:
         dii_approx = public_pct - fii_pct
-        if dii_approx >= 0:
+        if 0 <= dii_approx <= 100:
             result['dii_holding_percent'] = round(dii_approx, 2)
 
     if not result:
@@ -865,6 +941,13 @@ def parse_change_in_management_xbrl(url: str) -> Optional[dict]:
                 removals += 1
 
     if appointments == 0 and resignations == 0 and removals == 0:
+        # Check if this is an affirmation / disclosure filing with no actual changes
+        # (e.g. annual affirmation that no disqualification exists).
+        # Return a neutral score so it's not logged as unknown_schema.
+        for elem in root.iter():
+            tag = elem.tag.split('}')[-1] if '}' in elem.tag else elem.tag
+            if 'Affirmation' in tag or 'Disclosure' in tag:
+                return {'governance_score': 65}  # neutral — no adverse change detected
         return None
 
     # Appointments are neutral/positive, resignations/removals are concerning
@@ -1303,6 +1386,110 @@ def parse_shareholders_meeting_xbrl(url: str) -> Optional[dict]:
     return result if result else None
 
 
+def parse_outcome_xbrl(url: str) -> Optional[dict]:
+    """
+    Parse Board Meeting Outcome (OUTCOME_) XBRL from NSE.
+    Extracts: dividend type/rate, bonus ratio, fund-raising type, EPS if present.
+    Maps to: corporate_action, dividend_announced.
+    """
+    if not url:
+        return None
+    lower = url.lower()
+    if '/xbrl/outcome_' not in lower:
+        return None
+    if not lower.endswith('.xml'):
+        return None
+
+    root = _download_and_parse_xbrl(url)
+    if root is None:
+        return None
+
+    fields = _get_xbrl_tag_values(root)
+
+    result = {}
+    actions = []
+
+    # ── Dividend detection ────────────────────────────────────────────────
+    for i in range(1, 6):  # Up to 5 events per filing
+        prefix = 'First' if i == 1 else ('Second' if i == 2 else ('Third' if i == 3 else
+                 ('Fourth' if i == 4 else 'Fifth')))
+        event_key = f'{prefix}EventOfBoardMeeting'
+        event = fields.get(event_key, '').lower()
+        if 'dividend' in event:
+            result['dividend_announced'] = 1
+            # Determine interim vs final
+            div_type = ''
+            for t in ('Interim', 'Final', 'Special'):
+                if fields.get(f'{prefix}TypeOfDividend', '').lower() == t.lower():
+                    div_type = t
+                    break
+            div_rate = fields.get(f'RateOf{div_type}DividendRecommendedPerEquityShare',
+                                   fields.get('RateOfInterimDividendDeclaredPerEquityShare',
+                                   fields.get('RateOfFinalDividendRecommendedPerEquityShare', '')))
+            label = f'{div_type} Dividend' if div_type else 'Dividend'
+            if div_rate:
+                label += f' @Rs{div_rate}'
+            actions.append(label)
+        elif 'bonus' in event:
+            ratio = fields.get('BonusRatio', fields.get('RatioOfBonusShares', ''))
+            actions.append(f'Bonus Shares {ratio}'.strip())
+        elif 'split' in event or 'stock split' in event:
+            actions.append('Stock Split')
+        elif 'buyback' in event:
+            actions.append('Buyback')
+        elif 'fund raising' in event or 'fundraising' in event:
+            actions.append('Fund Raising')
+        elif 'financial result' in event or 'results' in event:
+            actions.append('Financial Results')
+        elif 'merger' in event or 'amalgamation' in event:
+            actions.append('Merger/Amalgamation')
+        elif 'acquisition' in event:
+            actions.append('Acquisition')
+
+    # Also check for BonusRatio directly (some filings only have BonusRatio tag)
+    if 'BonusRatio' in fields and not any('Bonus' in a for a in actions):
+        actions.append(f'Bonus Shares {fields["BonusRatio"]}'.strip())
+
+    if not actions:
+        return None
+
+    result['corporate_action'] = '; '.join(dict.fromkeys(actions))  # order-preserving dedupe
+    return result
+
+
+def parse_ann_agreement_xbrl(url: str) -> Optional[dict]:
+    """
+    Parse Material Agreement (ANN_AGREEMENT_) XBRL from NSE.
+    Extracts: agreement type, counterparty, material impact.
+    Maps to: corporate_action.
+    """
+    if not url:
+        return None
+    lower = url.lower()
+    if '/xbrl/ann_agreement_' not in lower:
+        return None
+    if not lower.endswith('.xml'):
+        return None
+
+    root = _download_and_parse_xbrl(url)
+    if root is None:
+        return None
+
+    fields = _get_xbrl_tag_values(root)
+
+    agreement_type = fields.get('TypeOfAgreement', '')
+    other_type = fields.get('DetailsOfOtherTypeOfAnnouncement', '')
+    stage = fields.get('StageOfAgreement', '')
+
+    label = other_type or agreement_type or 'Material Agreement'
+    if stage and 'execution' in stage.lower():
+        label = f'Agreement Executed: {label}'
+    else:
+        label = f'Agreement: {label}'
+
+    return {'corporate_action': label[:100]}
+
+
 def parse_xbrl_structured_data(url: str) -> Optional[dict]:
     """
     Unified dispatcher: attempts to parse structured data from any known XBRL type.
@@ -1321,6 +1508,8 @@ def parse_xbrl_structured_data(url: str) -> Optional[dict]:
       SOD_      → Statement of Deviation (governance_score, regulatory_violations)
       ANN_AWARD_BAGGING_ → Order Wins (corporate_action)
       ALTERATION_OF_CAPITAL_ → Capital Changes (corporate_action)
+      OUTCOME_   → Board Meeting Outcomes (corporate_action, dividend_announced)
+      ANN_AGREEMENT_ → Material Agreements (corporate_action)
       NOTICE_OF_SHAREHOLDERS_MEETINGS → Shareholder Meetings (corporate_action)
     """
     if not url:
@@ -1330,6 +1519,22 @@ def parse_xbrl_structured_data(url: str) -> Optional[dict]:
     # Only XML files can contain XBRL structured data — skip PDFs, ZIPs, HTML pages
     if not lower_url.endswith('.xml'):
         return None
+
+    # Early-skip: known schema types with no actionable structured data.
+    # Avoids downloading + logging as unknown_schema every cycle.
+    _SKIP_PATTERNS = (
+        # BSE NBFC / Life Insurance financial XMLs (very company-specific schemas,
+        # not worth parsing here; IFIndAs HTML is the preferred source for BSE financials)
+        '/xbrlfiles/ifnbfc',
+        '/xbrlfiles/ifli',
+        # Trading window closure — purely informational, no price-moving signal
+        'xml_closure_trading_window',
+        # BSE XBRL voting duplicate uploads — no structured data beyond raw text
+        '/vtduplicateuploaddocument/',
+    )
+    for pat in _SKIP_PATTERNS:
+        if pat in lower_url:
+            return None
 
     # Try each parser — they check URL pattern internally and return None if no match
     parsers = [
@@ -1347,6 +1552,8 @@ def parse_xbrl_structured_data(url: str) -> Optional[dict]:
         parse_capital_alteration_xbrl,
         parse_reg30_restructuring_xbrl,
         parse_shareholders_meeting_xbrl,
+        parse_outcome_xbrl,
+        parse_ann_agreement_xbrl,
     ]
 
     for parser in parsers:
@@ -1395,6 +1602,558 @@ def parse_xbrl_structured_data(url: str) -> Optional[dict]:
         logger.warning(f"Unknown file type and failed to decode for {url}: {e}")
         _log_file_issue(url, 'unknown', 'decode_error', str(e), '')
         return None
+
+# ---------------------------------------------------------------------------
+# PDF Financial Data Parser — generic structured extraction from filing PDFs
+# ---------------------------------------------------------------------------
+
+def _warn_tesseract_missing() -> None:
+    """Log a clear warning at startup if the Tesseract OCR binary is not found.
+    Called once at module import so the operator sees it early rather than
+    only when an image-only PDF is first encountered."""
+    import os
+    _candidates = [
+        r'C:\Program Files\Tesseract-OCR\tesseract.exe',
+        r'C:\Program Files (x86)\Tesseract-OCR\tesseract.exe',
+    ]
+    # Also check PATH
+    import shutil
+    on_path = shutil.which('tesseract')
+    if on_path or any(os.path.isfile(p) for p in _candidates):
+        return  # Tesseract is available — no warning needed
+    logger.warning(
+        "\n"
+        "  ╔══════════════════════════════════════════════════════════════╗\n"
+        "  ║  OPTIONAL: Tesseract OCR binary not found                   ║\n"
+        "  ║  Image-only PDF filings will not be parsed (text PDFs OK).  ║\n"
+        "  ║                                                              ║\n"
+        "  ║  To enable OCR for image-based PDFs:                        ║\n"
+        "  ║  1. Download: https://github.com/UB-Mannheim/tesseract/wiki ║\n"
+        "  ║     (file: tesseract-ocr-w64-setup-*.exe)                   ║\n"
+        "  ║  2. Install to default path — no further config needed.     ║\n"
+        "  ╚══════════════════════════════════════════════════════════════╝"
+    )
+
+
+_warn_tesseract_missing()
+
+_PDF_NUM_PAT = re.compile(r'\([\d,]+\.?\d*\)|-[\d,]+\.?\d*|[\d,]+\.?\d+|[\d]+')
+# Single-entry cache: stores the raw PDF bytes from the most recent extract_filing_content()
+# so parse_pdf_financial_data() can run table extraction without re-downloading.
+_last_pdf_bytes: dict = {'url': None, 'data': None}
+
+
+def _detect_monetary_unit(text: str) -> float:
+    """Return a multiplier that converts the filing's declared unit to Crores.
+    Searches the first ~800 chars (header) and last ~200 chars (footer)."""
+    zone = (text[:800] + ' ' + text[-200:]).lower()
+    if re.search(r'(?:in\s+)?(?:rs\.?\s*in\s*)?crore', zone):
+        return 1.0
+    if re.search(r'(?:in\s+)?(?:rs\.?\s*in\s*)?lakh', zone):
+        return 0.01           # 1 lakh = 0.01 crore
+    if re.search(r'(?:in\s+)?(?:rs\.?\s*in\s*)?thousand', zone):
+        return 0.0001         # 1 thousand = 0.0001 crore
+    if re.search(r'(?:in\s+)?(?:rs\.?\s*in\s*)?million', zone):
+        return 0.1            # 1 million ≈ 0.1 crore
+    return 1.0                # default: assume crores
+
+
+def _pdf_parse_number(s: str) -> Optional[float]:
+    """Parse a number string, handling commas and parentheses for negatives."""
+    s = s.strip()
+    if not s:
+        return None
+    negative = s.startswith('(') and s.endswith(')')
+    clean = s.strip('()').replace(',', '')
+    try:
+        v = float(clean)
+        return -v if negative else v
+    except ValueError:
+        return None
+
+
+def _pdf_find_metric(text: str, label_patterns: list, is_eps: bool = False) -> Optional[float]:
+    """Find a financial metric by label in linearised PDF text.
+
+    Searches each line for any of *label_patterns* and returns the first
+    plausible number found after the label on the same line, or on the next
+    1-2 lines (handles PDFs where numbers wrap to the next line).
+    Returns the raw numeric value (before unit conversion), or None.
+    """
+    lines = text.split('\n')
+    for i, line in enumerate(lines):
+        for pattern in label_patterns:
+            m = re.search(pattern, line, re.IGNORECASE)
+            if m:
+                # Numbers on the same line after the label
+                after = line[m.end():]
+                for n in _PDF_NUM_PAT.findall(after):
+                    val = _pdf_parse_number(n)
+                    if val is not None:
+                        if is_eps and abs(val) > 100_000:   # sanity: EPS won't be >1 lakh
+                            continue
+                        return val
+                # Numbers on the next 1-2 lines (common in table PDFs)
+                for j in range(i + 1, min(i + 3, len(lines))):
+                    for n in _PDF_NUM_PAT.findall(lines[j]):
+                        val = _pdf_parse_number(n)
+                        if val is not None:
+                            if is_eps and abs(val) > 100_000:
+                                continue
+                            return val
+    return None
+
+
+def _pdf_extract_period_end(text: str):
+    """Try to extract the period-end date from PDF text (first 1000 chars).
+    Returns a datetime.date or None."""
+    from datetime import datetime as _datetime
+    search_zone = text[:1000]
+    patterns = [
+        r'(?:quarter|year|period|half.?year)\s+ended\s+(\d{1,2}[\/\-\.]\d{1,2}[\/\-\.]\d{4})',
+        r'(?:quarter|year|period|half.?year)\s+ended\s+(\w+\s+\d{1,2},?\s+\d{4})',
+        r'(?:as\s+at|as\s+of|for\s+the\s+(?:year|quarter|period)\s+ending)\s+(\d{1,2}[\/\-\.]\d{1,2}[\/\-\.]\d{4})',
+    ]
+    date_formats = [
+        '%d/%m/%Y', '%d-%m-%Y', '%d.%m.%Y',
+        '%B %d %Y', '%B %d, %Y', '%b %d %Y', '%b %d, %Y',
+        '%d %B %Y', '%d %b %Y',
+    ]
+    for pattern in patterns:
+        m = re.search(pattern, search_zone, re.IGNORECASE)
+        if m:
+            date_str = m.group(1).strip().replace(',', '')
+            for fmt in date_formats:
+                try:
+                    return _datetime.strptime(date_str, fmt).date()
+                except ValueError:
+                    continue
+    return None
+
+
+def _ocr_page_text(page) -> str:
+    """OCR a pdfplumber page that has no extractable text.
+    Requires pytesseract Python package + Tesseract binary. Returns '' if unavailable."""
+    try:
+        import pytesseract
+        # If Tesseract isn't on PATH, point pytesseract at the default Windows install location
+        import os
+        _tess_default = r'C:\Program Files\Tesseract-OCR\tesseract.exe'
+        if (not pytesseract.pytesseract.tesseract_cmd or
+                pytesseract.pytesseract.tesseract_cmd == 'tesseract') and \
+                os.path.isfile(_tess_default):
+            pytesseract.pytesseract.tesseract_cmd = _tess_default
+        img = page.to_image(resolution=200).original
+        return pytesseract.image_to_string(img, config='--psm 6')
+    except ImportError:
+        logger.debug("pytesseract not installed — OCR unavailable for image PDF pages")
+        return ''
+    except Exception as e:
+        err_str = str(e).lower()
+        if 'tesseract' in err_str and ('not found' in err_str or 'not installed' in err_str):
+            logger.warning(
+                "Tesseract OCR binary not found — install Tesseract OCR to enable "
+                "image-based PDF parsing (https://github.com/UB-Mannheim/tesseract/wiki)"
+            )
+        else:
+            logger.debug(f"OCR error on PDF page: {e}")
+        return ''
+
+
+_PDF_COL_DATE_RE = re.compile(r'\d{1,2}[\/\-\.]\d{1,2}[\/\-\.]\d{4}')
+_PDF_COL_YTD_RE  = re.compile(
+    r'(?:nine|six|9|6)\s*months|half.?year|\bytd\b|year\s+to\s+date', re.IGNORECASE
+)
+
+
+def _pdf_identify_columns(table: list) -> tuple:
+    """Identify (label_col, current_col, ytd_col) from a table's first 5 rows.
+
+    Looks for date strings (DD/MM/YYYY) and YTD keywords in cell text.
+    Returns (0, 1, None) as fallback when no date headers are found.
+    ytd_col is None when no YTD/9-month column is detected."""
+    for row in table[:5]:
+        if not row:
+            continue
+        date_cols = []
+        ytd_col = None
+        for i, cell in enumerate(row):
+            c = str(cell or '').strip()
+            if _PDF_COL_DATE_RE.search(c):
+                date_cols.append(i)
+            if _PDF_COL_YTD_RE.search(c):
+                ytd_col = i
+        if date_cols:
+            current_col = date_cols[0]  # leftmost date = most recent period (BSE convention)
+            return (0, current_col, ytd_col)
+    return (0, 1, None)
+
+
+# Ordered list: (row-label regex, db_field_name, is_per_share)
+# is_per_share=True → no unit_factor applied (EPS / face value are already per-share figures)
+_PDF_LABEL_MAP = [
+    (r'revenue\s+from\s+operations',                              'revenue_operations',         False),
+    (r'net\s+(?:sales|revenue)\b',                                'revenue_operations',         False),
+    (r'income\s+from\s+operations',                               'revenue_operations',         False),
+    (r'total\s+income\s+from\s+operations',                       'revenue_operations',         False),
+    (r'\bother\s+income\b',                                       'other_income',               False),
+    (r'^total\s+(?:revenue|income)\b',                            'total_income',               False),
+    (r'employee\s+(?:cost|benefit|expense)',                       'employee_cost',              False),
+    (r'\bfinance\s+costs?\b',                                     'finance_costs',              False),
+    (r'depreciation\s+(?:and|&)\s+amort',                         'depreciation',               False),
+    (r'^\s*depreciation\s*$',                                     'depreciation',               False),
+    (r'other\s+expenses?',                                        'other_expenses',             False),
+    (r'total\s+expenses?',                                        'total_expenses',             False),
+    (r'profit\s+before\s+exceptional',                            'profit_before_exceptional',  False),
+    (r'exceptional\s+(?:items?|expense)',                         'exceptional_items',          False),
+    (r'profit\s+before\s+tax',                                    'profit_before_tax',          False),
+    (r'\bpbt\b',                                                  'profit_before_tax',          False),
+    (r'current\s+tax',                                            'current_tax',                False),
+    (r'deferred\s+tax',                                           'deferred_tax',               False),
+    (r'profit\s+(?:after\s+tax|for\s+the)',                       'net_profit',                 False),
+    (r'\bnet\s+profit\b',                                         'net_profit',                 False),
+    (r'\bpat\b',                                                  'net_profit',                 False),
+    (r'other\s+comprehensive\s+income',                           'other_comprehensive_income', False),
+    (r'total\s+comprehensive\s+income',                           'total_comprehensive_income', False),
+    (r'basic.*earnings.*per.*share|eps.*basic|basic\s+eps',       'eps_basic',                  True),
+    (r'diluted.*earnings.*per.*share|eps.*diluted|diluted\s+eps', 'eps_diluted',                True),
+    (r'equity\s+share\s+capital',                                 'equity_share_capital',       False),
+    (r'paid.?up\s+(?:equity\s+)?capital',                         'equity_share_capital',       False),
+    (r'\bface\s+value\b',                                         'face_value',                 True),
+    (r'total\s+assets',                                           'total_assets',               False),
+    (r'\bother\s+equity\b',                                       'other_equity',               False),
+    (r'total\s+(?:shareholders?|equity)',                         'total_equity',               False),
+    (r'long.?term\s+borrowings?|non.current.*borrowings?',        'borrowings_non_current',     False),
+    (r'short.?term\s+borrowings?|current.*borrowings?',           'borrowings_current',         False),
+    (r'\btotal\s+borrowings?\b',                                  'total_borrowings',           False),
+]
+
+
+def _extract_pdf_structured(pdf_bytes: bytes, unit_factor: float) -> dict:
+    """Extract financial data from PDF tables using pdfplumber.extract_tables().
+
+    Processes up to 5 pages. For each table found, identifies which column is
+    the current reporting period (leftmost date column per BSE convention) and
+    maps row labels to DB field names using _PDF_LABEL_MAP.
+
+    Returns {db_field_name: numeric_value} in crores (or raw for per-share fields).
+    Returns {} when no tables or no matching rows are found.
+    """
+    result: dict = {}
+    try:
+        import pdfplumber
+        with pdfplumber.open(io.BytesIO(pdf_bytes)) as pdf:
+            for page_num, page in enumerate(pdf.pages[:10]):
+                try:
+                    tables = page.extract_tables() or []
+                except Exception as te:
+                    logger.debug(f"Table extraction error on page {page_num}: {te}")
+                    continue
+                for table in tables:
+                    if not table or len(table) < 3:
+                        continue
+                    label_col, current_col, _ytd_col = _pdf_identify_columns(table)
+                    for row in table:
+                        if not row or label_col >= len(row):
+                            continue
+                        label = str(row[label_col] or '').strip()
+                        if not label or len(label) < 3:
+                            continue
+                        for pattern, field_name, is_per_share in _PDF_LABEL_MAP:
+                            if field_name in result:
+                                continue  # already captured from an earlier table/page
+                            if re.search(pattern, label, re.IGNORECASE):
+                                if current_col < len(row) and row[current_col]:
+                                    val = _pdf_parse_number(str(row[current_col]))
+                                    if val is not None:
+                                        result[field_name] = (
+                                            round(val, 2) if is_per_share
+                                            else round(val * unit_factor, 2)
+                                        )
+                                break
+    except Exception as e:
+        logger.debug(f"PDF structured extraction failed: {e}")
+    if result:
+        logger.debug(f"PDF table extraction: {len(result)} fields — {list(result.keys())}")
+    return result
+
+
+# ── Shareholding pattern extraction from PDF text ────────────────────────────
+
+# Common label patterns seen in BSE/NSE SHP PDFs
+_SHP_PROMOTER_PAT = re.compile(
+    r'(?:promoter(?:s)?\s+(?:and\s+)?(?:promoter\s+)?group|total\s+promoter)'
+    r'.{0,80}?(\d{1,2}(?:\.\d{1,4})?)\s*%',
+    re.IGNORECASE | re.DOTALL,
+)
+_SHP_FII_PAT = re.compile(
+    r'(?:foreign\s+(?:portfolio\s+)?investor|fii|fpi)'
+    r'.{0,80}?(\d{1,2}(?:\.\d{1,4})?)\s*%',
+    re.IGNORECASE | re.DOTALL,
+)
+_SHP_DII_PAT = re.compile(
+    r'(?:domestic\s+institutional|dii|mutual\s+fund)'
+    r'.{0,80}?(\d{1,2}(?:\.\d{1,4})?)\s*%',
+    re.IGNORECASE | re.DOTALL,
+)
+# Pattern for a table-row format: "Promoter & Promoter Group ... 47.41"
+_SHP_TABLE_PAT = re.compile(
+    r'(?P<label>promoter(?:s)?(?:\s+(?:and|&)\s+promoter\s+group)?|'
+    r'total\s+promoter|foreign\s+portfolio\s+investor|'
+    r'foreign\s+institutional\s+investor|'
+    r'domestic\s+institutional\s+investor|mutual\s+funds?)\b'
+    r'.*?(?P<pct>\d{1,2}\.\d{1,4})',
+    re.IGNORECASE | re.DOTALL,
+)
+
+
+def parse_shareholding_pdf(url: str, pdf_text: str = '') -> Optional[dict]:
+    """
+    Extract promoter/FII/DII shareholding percentages from a PDF filing.
+
+    Tries both:
+      - Table-row regex on linearised text (handles most SHP PDFs)
+      - Inline percentage patterns (e.g. "Promoter 47.41%")
+
+    Returns {promoter_holding_percent, fii_holding_percent, dii_holding_percent}
+    or None when no shareholding data is detected.
+    Only trusted when at least promoter_pct can be extracted, as it's the most
+    consistently formatted field.
+    """
+    if not pdf_text:
+        return None
+
+    # Quick relevance check — avoid expensive regex on non-SHP PDFs
+    low = pdf_text.lower()
+    if 'promoter' not in low and 'shareholding' not in low:
+        return None
+
+    promoter_pct = None
+    fii_pct = None
+    dii_pct = None
+
+    # ── Strategy 1: table-row scan (label ... number) ────────────────────
+    for m in _SHP_TABLE_PAT.finditer(pdf_text):
+        label = m.group('label').lower()
+        try:
+            val = float(m.group('pct'))
+        except ValueError:
+            continue
+        if val < 0 or val > 100:
+            continue
+        if 'promoter' in label and promoter_pct is None:
+            promoter_pct = round(val, 2)
+        elif ('foreign portfolio' in label or 'foreign institutional' in label) and fii_pct is None:
+            fii_pct = round(val, 2)
+        elif ('domestic institutional' in label or 'mutual fund' in label) and dii_pct is None:
+            dii_pct = round(val, 2)
+
+    # ── Strategy 2: inline percentage regex ────────────────────────────────
+    if promoter_pct is None:
+        m = _SHP_PROMOTER_PAT.search(pdf_text)
+        if m:
+            try:
+                val = float(m.group(1))
+                if 0 <= val <= 100:
+                    promoter_pct = round(val, 2)
+            except ValueError:
+                pass
+
+    if fii_pct is None:
+        m = _SHP_FII_PAT.search(pdf_text)
+        if m:
+            try:
+                val = float(m.group(1))
+                if 0 <= val <= 100:
+                    fii_pct = round(val, 2)
+            except ValueError:
+                pass
+
+    if dii_pct is None:
+        m = _SHP_DII_PAT.search(pdf_text)
+        if m:
+            try:
+                val = float(m.group(1))
+                if 0 <= val <= 100:
+                    dii_pct = round(val, 2)
+            except ValueError:
+                pass
+
+    # Require promoter_pct as minimum signal — FII/DII alone can be coincidental matches
+    if promoter_pct is None:
+        return None
+
+    result: dict = {'promoter_holding_percent': promoter_pct}
+    if fii_pct is not None:
+        result['fii_holding_percent'] = fii_pct
+    if dii_pct is not None:
+        result['dii_holding_percent'] = dii_pct
+    logger.debug("SHP PDF: promoter=%.2f fii=%s dii=%s url=%s",
+                 promoter_pct, fii_pct, dii_pct, url)
+    return result
+
+
+def parse_pdf_financial_data(url: str, pdf_text: str = '') -> Optional[dict]:
+    """Extract structured financial data from a PDF filing.
+
+    Strategy:
+      1. Table-aware extraction via pdfplumber.extract_tables() preserves column
+         boundaries so multi-column quarterly tables are parsed correctly.
+      2. Regex fallback on linearised text covers any fields not found in tables.
+      3. OCR is attempted automatically in _extract_pdf_text for image-only pages.
+
+    Uses *pdf_text* if already extracted; gets raw bytes from the module-level
+    _last_pdf_bytes cache (populated by extract_filing_content) to avoid re-downloading.
+
+    Returns None when no financial metrics can be extracted.
+    """
+    # ── Get bytes from cache (set by extract_filing_content for the same URL) ──
+    pdf_bytes: Optional[bytes] = None
+    if _last_pdf_bytes.get('url') == url and _last_pdf_bytes.get('data'):
+        pdf_bytes = _last_pdf_bytes['data']
+
+    # ── Get linearised text ────────────────────────────────────────────────
+    text = pdf_text
+    if not text:
+        if not url or not url.lower().endswith('.pdf'):
+            return None
+        if pdf_bytes is None:
+            pdf_bytes = _download(url)
+        if not pdf_bytes:
+            return None
+        text = _extract_pdf_text(pdf_bytes)
+
+    if not text or len(text.strip()) < 30:
+        return None
+
+    # ── Detect monetary unit ────────────────────────────────────────────────
+    unit_factor = _detect_monetary_unit(text)
+    zone_lower = (text[:800] + text[-200:]).lower()
+    if re.search(r'crore', zone_lower):
+        unit_str = 'crores'
+    elif re.search(r'lakh', zone_lower):
+        unit_str = 'lakhs'
+    elif re.search(r'thousand', zone_lower):
+        unit_str = 'thousands'
+    elif re.search(r'million', zone_lower):
+        unit_str = 'millions'
+    else:
+        unit_str = 'crores'
+
+    # ── Step 1: Table-aware extraction ─────────────────────────────────────
+    # Tries pdfplumber extract_tables() — preserves column boundaries so we
+    # grab the correct "current quarter" column rather than the first number.
+    result: dict = {}
+    if pdf_bytes:
+        result = _extract_pdf_structured(pdf_bytes, unit_factor)
+
+    # ── Step 2: Regex fallback for fields not found in tables ───────────────
+    if 'revenue_operations' not in result:
+        rev_raw = _pdf_find_metric(text, [
+            r'revenue\s+from\s+operations',
+            r'net\s+(?:sales|revenue)\s*[/|]?\s*(?:revenue\s+from\s+operations)?',
+            r'total\s+income\s+from\s+operations',
+            r'revenue\s+from\s+contracts?\s+with\s+customers',
+            r'net\s+turnover',
+            r'\bturnover\b',
+        ])
+        if rev_raw is not None:
+            result['revenue_operations'] = round(rev_raw * unit_factor, 2)
+
+    if 'net_profit' not in result:
+        pat_raw = _pdf_find_metric(text, [
+            r'profit\s*/?\s*\(?loss\)?\s+(?:for\s+the\s+(?:period|quarter|year)|after\s+(?:exceptional|tax))',
+            r'net\s+profit\s*/?\s*\(?(?:loss)?\)?(?:\s+for\s+the\s+(?:period|quarter|year))?',
+            r'profit\s+after\s+(?:tax|exceptional\s+items?)',
+            r'profit\s+for\s+the\s+(?:period|quarter|year)',
+            r'\bpat\b\s*[:\-]',
+        ])
+        if pat_raw is not None:
+            result['net_profit'] = round(pat_raw * unit_factor, 2)
+
+    if 'profit_before_tax' not in result:
+        pbt_raw = _pdf_find_metric(text, [
+            r'profit\s*/?\s*\(?loss\)?\s+before\s+(?:exceptional\s+items?\s+and\s+)?tax',
+            r'profit\s+before\s+tax',
+            r'\bpbt\b\s*[:\-]',
+        ])
+        if pbt_raw is not None:
+            result['profit_before_tax'] = round(pbt_raw * unit_factor, 2)
+
+    if 'eps_basic' not in result:
+        eps_raw = _pdf_find_metric(text, [
+            r'(?:basic\s+)?eps\s*[-–\(:\s]',
+            r'earnings?\s+per\s+(?:equity\s+)?share\s*[-–\(:\s]?\s*(?:basic)?',
+            r'basic\s+earnings?\s+per\s+(?:equity\s+)?share',
+        ], is_eps=True)
+        if eps_raw is not None:
+            result['eps_basic'] = round(eps_raw, 2)
+
+    # ── Period metadata ──────────────────────────────────────────────────────
+    period_end = _pdf_extract_period_end(text)
+    if period_end:
+        result['period_end'] = period_end
+        try:
+            from parsers.financial_results_parser import _quarter_and_fy
+            quarter, fy = _quarter_and_fy(period_end)
+            result['quarter'] = quarter
+            result['fiscal_year'] = fy
+        except Exception:
+            pass
+
+    # Standalone/consolidated detection from PDF header text
+    hdr_lower = text[:500].lower()
+    if re.search(r'\bstandalone\b', hdr_lower):
+        result['is_standalone'] = True
+    elif re.search(r'\bconsolidated\b', hdr_lower):
+        result['is_standalone'] = False
+
+    result['reporting_unit'] = unit_str
+    if url:
+        result['source_url'] = url
+
+    # ── Build _snapshot_data (raw_5min_snapshots column names) ──────────────
+    snap: dict = {}
+    if 'revenue_operations' in result:
+        snap['revenue_crores'] = result['revenue_operations']
+    if 'net_profit' in result:
+        snap['profit_crores'] = result['net_profit']
+    if 'eps_basic' in result:
+        snap['eps'] = result['eps_basic']
+
+    if not snap:
+        return None   # nothing useful extracted
+
+    result['_snapshot_data'] = snap
+
+    # ── Build _text_summary ──────────────────────────────────────────────────
+    lines_out = []
+    for field, label in [
+        ('revenue_operations',        'Revenue from operations'),
+        ('other_income',              'Other income'),
+        ('total_income',              'Total income'),
+        ('total_expenses',            'Total expenses'),
+        ('profit_before_exceptional', 'Profit before exceptional items'),
+        ('exceptional_items',         'Exceptional items'),
+        ('profit_before_tax',         'Profit before tax'),
+        ('net_profit',                'Net profit'),
+    ]:
+        if field in result:
+            v = result[field]
+            lines_out.append(f"{label}: {v} Cr")
+    if 'eps_basic' in result:
+        lines_out.append(f"EPS (basic): {result['eps_basic']}")
+    if 'eps_diluted' in result:
+        lines_out.append(f"EPS (diluted): {result['eps_diluted']}")
+    if 'equity_share_capital' in result:
+        lines_out.append(f"Equity capital: {result['equity_share_capital']} Cr")
+    if period_end:
+        lines_out.append(f"Period ended: {period_end.strftime('%d %b %Y')}")
+    lines_out.append(f"(source: PDF filing, unit: {unit_str})")
+    result['_text_summary'] = '\n'.join(lines_out)
+
+    return result
+
 
 # ---------------------------------------------------------------------------
 # IFIndAs HTML — Integrated Finance Ind AS filing (BSE quarterly/annual results)

@@ -21,23 +21,26 @@
             <div class="modal-body">
                 <!-- Config panel -->
                 <div class="notif-config-panel">
-                    <span class="notif-config-title">Alert settings</span>
-                    <label class="notif-toggle-label">
-                        <input type="checkbox" id="pref_notifyBuySignals" checked>
-                        BUY signals (score &ge;75)
-                    </label>
-                    <label class="notif-toggle-label">
-                        <input type="checkbox" id="pref_notifyTopStocks" checked>
-                        Top Stocks (rating &gt;80)
-                    </label>
-                    <label class="notif-toggle-label" style="margin-left:1.2em">
-                        <input type="checkbox" id="pref_topStocksHighOnly">
-                        &nbsp;Score &gt;90 only
-                    </label>
-                    <label class="notif-toggle-label">
-                        <input type="checkbox" id="pref_notifyFileIssues">
-                        File processing issues
-                    </label>
+                    <span class="notif-config-title">ALERT SETTINGS</span>
+                    <div class="notif-prefs-grid" style="margin-top:8px;">
+                        <div class="notif-prefs-group">
+                            <div class="notif-prefs-group-title">&#x1F4C5; Event Alerts</div>
+                            <label class="notif-pref-row"><input type="checkbox" class="notif-pref-cb" data-pref="event_board_meeting" checked> Board Meeting</label>
+                            <label class="notif-pref-row"><input type="checkbox" class="notif-pref-cb" data-pref="event_financial_results" checked> Financial Results</label>
+                            <label class="notif-pref-row"><input type="checkbox" class="notif-pref-cb" data-pref="event_dividend" checked> Dividend / Ex-Date</label>
+                            <label class="notif-pref-row"><input type="checkbox" class="notif-pref-cb" data-pref="event_investor_meet" checked> Investor Meet</label>
+                            <label class="notif-pref-row"><input type="checkbox" class="notif-pref-cb" data-pref="event_corporate_action" checked> Corporate Action</label>
+                            <label class="notif-pref-row"><input type="checkbox" class="notif-pref-cb" data-pref="event_proximity" checked> &#x23F0; Proximity (last 3h)</label>
+                        </div>
+                        <div class="notif-prefs-group">
+                            <div class="notif-prefs-group-title">&#x26A1; Signal Alerts</div>
+                            <label class="notif-pref-row pref-strong-buy"><input type="checkbox" class="notif-pref-cb" data-pref="signal_strong_buy" checked> &#x1F7E2; Strong Buy</label>
+                            <label class="notif-pref-row pref-buy"><input type="checkbox" class="notif-pref-cb" data-pref="signal_buy" checked> &#x1F7E6; Buy</label>
+                            <label class="notif-pref-row pref-hold"><input type="checkbox" class="notif-pref-cb" data-pref="signal_hold" checked> &#x1F7E1; Hold</label>
+                            <label class="notif-pref-row pref-watch"><input type="checkbox" class="notif-pref-cb" data-pref="signal_watch" checked> &#x26AA; Watch</label>
+                            <label class="notif-pref-row pref-sell"><input type="checkbox" class="notif-pref-cb" data-pref="signal_sell" checked> &#x1F534; Sell / Exit</label>
+                        </div>
+                    </div>
                 </div>
                 <!-- History list -->
                 <div class="notif-history-header">
@@ -76,17 +79,27 @@
         <div class="main-layout">
             <!-- Left sidebar tabs -->
             <nav class="sidebar-nav">
-                <button class="tab-btn active" data-tab="entries">RSS Entries</button>
-                <button class="tab-btn" data-tab="companies">Companies</button>
-                <button class="tab-btn" data-tab="top-stocks">Top Stocks</button>
-                <button class="tab-btn" data-tab="recent-movers">Recent Movers</button>
-                <button class="tab-btn active-signals-tab" data-tab="active-signals">&#x26A1; Active Signals</button>
-                <button class="tab-btn" data-tab="signal-scores">Signal Scores</button>
-                <button class="tab-btn" data-tab="actions">Actions</button>
-                <button class="tab-btn" data-tab="files">Files</button>
-                <button class="tab-btn" data-tab="file-issues">File Issues</button>
-                <button class="tab-btn" data-tab="alerts">Alerts</button>
-                <button class="tab-btn" data-tab="jobs">&#x2699; Jobs</button>
+                <div class="nav-group">
+                    <span class="nav-group-label">&#x26A1; Signals</span>
+                    <button class="tab-btn active-signals-tab" data-tab="active-signals">&#x1F4C8; Active Signals</button>
+                    <button class="tab-btn" data-tab="signal-scores">&#x1F3AF; Signal Scores</button>
+                    <button class="tab-btn" data-tab="recent-movers">&#x1F680; Recent Movers</button>
+                </div>
+                <div class="nav-group">
+                    <span class="nav-group-label">&#x1F4C5; Activity</span>
+                    <button class="tab-btn" data-tab="upcoming-events">&#x1F4C5; Events</button>
+                    <button class="tab-btn" data-tab="actions">&#x2705; Actions</button>
+                    <button class="tab-btn" data-tab="alerts">&#x1F514; Alerts</button>
+                </div>
+                <div class="nav-group">
+                    <span class="nav-group-label">&#x1F4C2; Data</span>
+                    <button class="tab-btn" data-tab="companies">&#x1F3E2; Companies</button>
+                    <button class="tab-btn active" data-tab="entries">&#x1F4F0; RSS Entries</button>
+                    <button class="tab-btn" data-tab="files">&#x1F4C1; Files</button>
+                    <button class="tab-btn" data-tab="file-issues">&#x26A0; File Issues</button>
+                    <button class="tab-btn" data-tab="jobs">&#x2699; Jobs</button>
+                </div>
+                <button class="tab-btn" data-tab="top-stocks" style="display:none">Top Stocks</button>
             </nav>
 
         <!-- Tab Content -->
@@ -576,12 +589,37 @@
             <!-- Alerts Tab -->
             <section class="card tab-pane" id="tab-alerts">
                 <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
-                    <h2 style="margin:0;">Notification History</h2>
-                    <div style="display:flex;gap:8px;">
+                    <h2 style="margin:0;">&#x1F514; Notification History</h2>
+                    <div style="display:flex;gap:8px;align-items:center;">
+                        <button id="notifPrefsToggleBtn" class="notif-prefs-toggle-btn" title="Notification preferences">&#x2699; Preferences</button>
                         <button class="tab-refresh-btn" title="Refresh">&#8635; Refresh</button>
                         <button id="clearNotifHistoryBtn" class="notif-clear-btn" title="Clear all notifications">Clear All</button>
                     </div>
                 </div>
+
+                <!-- Preferences Panel (collapsible) -->
+                <div id="notifPrefsPanel" class="notif-prefs-panel" style="display:none;">
+                    <div class="notif-prefs-grid">
+                        <div class="notif-prefs-group">
+                            <div class="notif-prefs-group-title">&#x1F4C5; Event Alerts</div>
+                            <label class="notif-pref-row"><input type="checkbox" class="notif-pref-cb" data-pref="event_board_meeting" checked> Board Meeting</label>
+                            <label class="notif-pref-row"><input type="checkbox" class="notif-pref-cb" data-pref="event_financial_results" checked> Financial Results</label>
+                            <label class="notif-pref-row"><input type="checkbox" class="notif-pref-cb" data-pref="event_dividend" checked> Dividend / Ex-Date</label>
+                            <label class="notif-pref-row"><input type="checkbox" class="notif-pref-cb" data-pref="event_investor_meet" checked> Investor Meet</label>
+                            <label class="notif-pref-row"><input type="checkbox" class="notif-pref-cb" data-pref="event_corporate_action" checked> Corporate Action</label>
+                            <label class="notif-pref-row"><input type="checkbox" class="notif-pref-cb" data-pref="event_proximity" checked> &#x23F0; Proximity Alerts (last 3h)</label>
+                        </div>
+                        <div class="notif-prefs-group">
+                            <div class="notif-prefs-group-title">&#x26A1; Signal Alerts</div>
+                            <label class="notif-pref-row pref-strong-buy"><input type="checkbox" class="notif-pref-cb" data-pref="signal_strong_buy" checked> &#x1F7E2; Strong Buy</label>
+                            <label class="notif-pref-row pref-buy"><input type="checkbox" class="notif-pref-cb" data-pref="signal_buy" checked> &#x1F7E6; Buy</label>
+                            <label class="notif-pref-row pref-hold"><input type="checkbox" class="notif-pref-cb" data-pref="signal_hold" checked> &#x1F7E1; Hold</label>
+                            <label class="notif-pref-row pref-watch"><input type="checkbox" class="notif-pref-cb" data-pref="signal_watch" checked> &#x26AA; Watch</label>
+                            <label class="notif-pref-row pref-sell"><input type="checkbox" class="notif-pref-cb" data-pref="signal_sell" checked> &#x1F534; Sell / Exit</label>
+                        </div>
+                    </div>
+                </div>
+
                 <div class="alerts-container" id="alertsContainer">
                     <div class="loading">Loading notifications...</div>
                 </div>
@@ -600,6 +638,29 @@
                     <div class="loading">Loading job status...</div>
                 </div>
             </section>
+
+            <!-- ===== Upcoming Events Tab ===== -->
+            <section class="card tab-pane" id="tab-upcoming-events">
+                <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;flex-shrink:0;">
+                    <h2 style="margin:0;">&#128197; Upcoming Corporate Events</h2>
+                    <div style="display:flex;align-items:center;gap:10px;">
+                        <span id="upcomingEventsLastRefreshed" style="font-size:0.78rem;color:#9ca3af;"></span>
+                        <button class="tab-refresh-btn" id="upcomingEventsRefreshBtn" title="Refresh">&#8635; Refresh</button>
+                    </div>
+                </div>
+                <div style="display:flex;align-items:center;gap:16px;margin-bottom:14px;flex-wrap:wrap;">
+                    <label style="font-size:0.85em;color:#6b7280;">Show next
+                        <input type="number" id="upcomingEventsDays" min="1" max="60" value="30"
+                            style="width:52px;padding:3px 6px;border:1px solid #d1d5db;border-radius:4px;font-size:0.85em;margin:0 4px;text-align:center;">
+                        days
+                    </label>
+                    <span id="upcomingEventsTotalBadge" style="font-size:0.82em;color:#6b7280;"></span>
+                </div>
+                <div id="upcomingEventsContainer">
+                    <div class="loading">Loading upcoming events...</div>
+                </div>
+            </section>
+
             </div>
         </div><!-- end main-layout -->
     </div><!-- end app-shell -->
@@ -634,7 +695,7 @@
     </div>
 
     <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script>
-    <script src="{{ url_for('static', filename='dashboard.js') }}?v=21"></script>
+    <script src="{{ url_for('static', filename='dashboard.js') }}?v=25"></script>
     <script src="{{ url_for('static', filename='notifications.js') }}?v=7"></script>
 </body>
 </html>

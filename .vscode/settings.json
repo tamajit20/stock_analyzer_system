@@ -39,6 +39,18 @@
         "Get-NetTCPConnection": true,
         "Get-Process": true,
         "docker exec": true,
-        "sqlcmd": true
+        "sqlcmd": true,
+        "/^\\.\\\\venv\\\\Scripts\\\\python\\.exe _fix_dividend_data\\.py$/": {
+            "approve": true,
+            "matchCommandLine": true
+        },
+        "/^\\.\\\\venv\\\\Scripts\\\\python\\.exe _check_suspicious_dividends\\.py$/": {
+            "approve": true,
+            "matchCommandLine": true
+        },
+        "/^\\.\\\\venv\\\\Scripts\\\\python\\.exe -c \"import pdfplumber; print\\('pdfplumber ok'\\)\" 2>&1; \\.\\\\venv\\\\Scripts\\\\python\\.exe -c \"import fitz; print\\('fitz ok'\\)\" 2>&1; \\.\\\\venv\\\\Scripts\\\\python\\.exe -c \"import pypdf; print\\('pypdf ok'\\)\" 2>&1; \\.\\\\venv\\\\Scripts\\\\python\\.exe -c \"import PyPDF2; print\\('PyPDF2 ok'\\)\" 2>&1$/": {
+            "approve": true,
+            "matchCommandLine": true
+        }
     }
 }

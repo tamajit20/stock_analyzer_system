@@ -348,28 +348,30 @@ ARCHIVE_CONFIG = {
 # SIGNAL THRESHOLDS & SCORING
 # ============================================================================
 SIGNAL_THRESHOLDS = {
-    "buy_signal": 18,      # Score >= 18 = BUY alert (top ~0.5% of stocks on any given day)
-    "hold_signal": 12,     # Score 12-18 = HOLD (top ~10%)
-    "watch_signal": 8,     # Score 8-12 = WATCH (top ~25%)
-    "strong_signal": 22,   # Score >= 22 = STRONG_BUY (exceptionally rare, multiple signals firing)
+    "buy_signal": 40,      # Score >= 40 = BUY — needs strong fundamentals PLUS a catalyst
+    "hold_signal": 28,     # Score 28-40 = HOLD — quality company, watch for catalyst
+    "watch_signal": 15,    # Score 15-28 = WATCH — some signals present
+    "strong_signal": 58,   # Score >= 58 = STRONG_BUY — multiple real catalysts firing (insider buy, FII increase, etc.)
 }
 
 SCORING_WEIGHTS = {
-    "insider": 25,  # Insider trading activity weight (strongest short-term predictor)
-    "financial": 25,  # Financial results weight
-    "fii": 20,  # FII/Foreign investor activity weight (confirmatory)
-    "governance": 15,  # Governance/BRSR score weight (slow-moving)
-    "filing": 15,  # Filing classification score weight (event-driven)
+    "insider": 25,        # Insider trading activity weight (strongest short-term predictor)
+    "financial": 25,      # Financial results weight
+    "fii": 15,            # FII/Foreign investor activity weight (confirmatory)
+    "shareholding": 10,   # Shareholding pattern change (promoter + DII trend)
+    "governance": 15,     # Governance/BRSR score weight (slow-moving)
+    "filing": 15,         # Filing classification score weight (event-driven)
 }
 
 # Theoretical max raw score each component can achieve.
 # Used to normalize raw scores to 0-100 before applying weights.
 COMPONENT_MAX_RAW = {
-    "insider": 70,      # multiple_buys(15) + different_designations(25) + ceo_bonus(10) + value_above_500cr(35) → 70 (best realistic path)
-    "financial": 60,    # growth(15+5+10) + debt(5) + profit_mag(15) + revenue_mag(10) = 60
-    "fii": 45,          # change(20) + reentry(10) + absolute(15) = 45
-    "governance": 44,   # brsr(12) + gov(10) + rpt(5) + dividend(12) + corp_action(5) = 44
-    "filing": 100,      # filing_scorer already outputs 0-100, no rescaling needed
+    "insider": 70,        # multiple_buys(15) + different_designations(25) + ceo_bonus(10) + value_above_500cr(35) → 70 (best realistic path)
+    "financial": 100,     # growth(30) + quality(30) + magnitude(13) + margins(20) + fcf(10) = ~103 — set high so only exceptional companies approach 100
+    "fii": 40,            # change(20) + reentry(10) + absolute(6) = 36 realistic max
+    "shareholding": 35,   # promoter_change(20) + promoter_level(5) + dii_change(8) = 33 realistic max
+    "governance": 42,     # brsr(12) + gov(10) + dividend(12) + corp_action(5) + rpt(0) = 39 realistic max
+    "filing": 100,        # filing_scorer already outputs 0-100, no rescaling needed
 }
 
 # Insider scoring details
@@ -404,15 +406,17 @@ FINANCIAL_SCORING = {
     "debt_reduced_bonus": 5,
     "debt_increased_penalty": -10,
     # Absolute profit magnitude tiers (in crores)
-    "profit_above_1000cr": 15,       # > 1000 Cr — large-cap quality
-    "profit_100_to_1000cr": 10,      # 100–1000 Cr — solid mid-cap
-    "profit_10_to_100cr": 5,         # 10–100 Cr — small-cap with real profits
+    # NOTE: Reduced vs raw growth metrics — scale alone is already priced in by market cap.
+    # These confirm earnings quality but should NOT dominate the score.
+    "profit_above_1000cr": 8,        # > 1000 Cr — large-cap (was 15; market already knows this)
+    "profit_100_to_1000cr": 5,       # 100–1000 Cr — solid mid-cap
+    "profit_10_to_100cr": 3,         # 10–100 Cr — small-cap with real profits
     "profit_below_10cr": 0,          # < 10 Cr — micro-cap / early stage
     "profit_negative_penalty": -10,  # Net loss
     # Absolute revenue magnitude tiers (in crores)
-    "revenue_above_10000cr": 10,     # > 10,000 Cr — established business
-    "revenue_1000_to_10000cr": 7,    # 1000–10,000 Cr — solid scale
-    "revenue_100_to_1000cr": 4,      # 100–1000 Cr — growing
+    "revenue_above_10000cr": 5,      # > 10,000 Cr — established (was 10; already priced in)
+    "revenue_1000_to_10000cr": 3,    # 1000–10,000 Cr — solid scale
+    "revenue_100_to_1000cr": 2,      # 100–1000 Cr — growing
     "revenue_below_100cr": 0,        # < 100 Cr — early stage
     # Operating cash flow (sourced from IFIndAs financial results)
     "positive_ocf_bonus": 5,         # FCF-positive company
@@ -450,18 +454,43 @@ FINANCIAL_SCORING = {
 
 # FII scoring details
 FII_SCORING = {
-    "stable_static": 5,
+    "stable_static": 0,           # No FII movement = no signal (was 5 free points — removed)
     "increase_0_5_1pct": 10,
     "increase_1_2pct": 15,
     "increase_2pct_plus": 20,
     "reentry_bonus": 10,
     "heavy_exit_penalty": -15,
-    # Absolute FII holding level (indicates institutional confidence)
-    "fii_above_30pct": 15,           # > 30% — deep institutional ownership
-    "fii_20_to_30pct": 10,           # 20-30% — strong FII presence
-    "fii_10_to_20pct": 6,            # 10-20% — moderate FII interest
-    "fii_5_to_10pct": 3,             # 5-10% — some FII presence
+    # Absolute FII holding level — reduced: high FII is already priced in by the market.
+    # These are confirmatory context, not buy signals.
+    "fii_above_30pct": 6,            # > 30% — deep institutional ownership (was 15)
+    "fii_20_to_30pct": 4,            # 20-30% — strong FII presence (was 10)
+    "fii_10_to_20pct": 2,            # 10-20% — moderate FII interest (was 6)
+    "fii_5_to_10pct": 1,             # 5-10% — some FII presence (was 3)
     "fii_below_5pct": 0,             # < 5% — negligible FII presence
+}
+
+# Shareholding pattern change scoring (promoter + DII quarter-on-quarter change)
+SHAREHOLDING_SCORING = {
+    # Promoter holding change (absolute % point change between two most recent filings)
+    "promoter_increase_2pct_plus":   20,  # Promoter aggressively buying — very bullish
+    "promoter_increase_1_2pct":      14,  # Meaningful promoter increase
+    "promoter_increase_0_5_1pct":     8,  # Moderate increase
+    "promoter_increase_0_0_5pct":     3,  # Marginal increase
+    "promoter_stable":                 0,  # No change
+    "promoter_decrease_0_1pct":       -5,  # Small reduction (pledge release, minor sale)
+    "promoter_decrease_1_2pct":      -12,  # Moderate selling
+    "promoter_decrease_2pct_plus":   -20,  # Heavy promoter offloading — bearish
+    # Absolute promoter holding level — reduced: static holding is already priced in.
+    # Changes (above) are the signal; absolute level is just context.
+    "promoter_above_70pct":           5,  # > 70% — very high founder alignment (was 10)
+    "promoter_50_70pct":              3,  # 50–70% — good (was 7)
+    "promoter_30_50pct":              2,  # 30–50% — moderate (was 4)
+    "promoter_below_30pct":           0,  # < 30% — limited skin in game
+    # DII (Domestic Institutional) change — confirmatory institutional signal
+    "dii_increase_1pct_plus":         8,  # Mutual funds / LIC buying
+    "dii_increase_0_1pct":            4,  # Small DII increase
+    "dii_stable":                      0,
+    "dii_decrease_1pct_plus":         -5,  # DII reducing exposure
 }
 
 # Governance scoring details
@@ -469,23 +498,24 @@ GOVERNANCE_SCORING = {
     "brsr_60_70": 5,
     "brsr_70_80": 8,
     "brsr_80_plus": 12,
-    "governance_high_bonus": 10,       # governance_score >= 80 (voting, complaints)
-    "governance_mid_bonus": 5,         # governance_score 60-79
+    "governance_high_bonus": 10,       # governance_score >= 80 (voting, complaints, real governance data)
+    "governance_mid_bonus": 3,         # governance_score 70-79 (raised threshold in scorer; reduced from 5)
     "governance_low_penalty": -10,     # governance_score < 40
     "no_related_party_issues_bonus": 5,
     "regulatory_violations_penalty": -20,
     "positive_corporate_action_bonus": 5,  # Order wins, fund raising
     # Tiered RPT scoring (related_party_transactions in rupees from XBRL)
-    "rpt_below_10cr": 5,              # < 10 Cr — minimal, positive signal
+    "rpt_below_10cr": 0,              # < 10 Cr — normal for small companies, NOT a positive signal (was 5)
     "rpt_10_to_100cr": 0,             # 10–100 Cr — normal range, neutral
     "rpt_100_to_500cr": -5,           # 100–500 Cr — elevated, mild concern
     "rpt_above_500cr": -6,            # > 500 Cr — elevated, but normal for conglomerates
     # Dividend tiers as % of face value (standard Indian market metric)
     # e.g. ₹10 dividend on ₹2 FV = 500% → top tier
+    # NOTE: Token dividends removed as buy signal — only meaningful dividends score
     "dividend_pct_above_500": 12,     # > 500% of FV — very generous (e.g. ₹10 on ₹2 FV)
     "dividend_pct_200_to_500": 8,     # 200–500% of FV — strong
     "dividend_pct_50_to_200": 5,      # 50–200% of FV — decent
-    "dividend_pct_below_50": 2,       # < 50% of FV — token
+    "dividend_pct_below_50": 0,       # < 50% of FV — token, not a buy signal (was 2)
     "no_dividend": 0,
 }
 
@@ -518,6 +548,19 @@ SIGNAL_SCORER_PARAMS = {
     "filing_trend_max": 3,              # max ±3 for filing trend
     "financial_trend_max": 3,           # max ±3 for financial trend
     "filing_quality_threshold": 70,     # score >= this = "high quality" filing day
+    # No-catalyst cap: when insider=0, FII=0, shareholding=0, cap final score here.
+    # Set BELOW the BUY threshold (40) so that reaching BUY or STRONG_BUY requires
+    # at least one real dynamic catalyst (insider buying, FII increase, promoter/DII shift).
+    # Without a catalyst, max signal is HOLD (28-39). This ensures only stocks with
+    # active buying pressure can become investable signals.
+    "no_catalyst_score_cap": 39,
+    # Strong-earnings exception: if financial AND filing both score above these thresholds,
+    # the no-catalyst cap is raised to no_catalyst_earnings_cap instead of 39.
+    # This allows a genuinely strong earnings result (high financial score + quality filing)
+    # to trigger BUY — but STRONG_BUY (58+) still requires insider/FII/promoter movement.
+    "no_catalyst_earnings_exception_fin_min": 70,  # financial normalized must be >= 70
+    "no_catalyst_earnings_exception_fil_min": 70,  # filing normalized must be >= 70
+    "no_catalyst_earnings_cap": 52,               # raised cap for earnings exception (BUY allowed, STRONG_BUY not)
 }
 
 # ============================================================================

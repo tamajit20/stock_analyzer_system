@@ -701,12 +701,21 @@ def calculate_stock_rating(entries: list, face_value: float = None,
     hv_threshold = RATING_FORMULA["high_value_threshold"]
 
     # De-duplicate: BSE and NSE both file the same corporate event, so the
-    # same Dividend / Financial Result often appears 2-4 times.  Keep only
-    # the *best* effective score per filing_category so duplicates don't
-    # inflate the weighted average.
-    best_per_cat: dict = {}  # base_category → best effective_score
-    all_effective_scores: list = []  # every score (for volume counting)
-    
+    # same Dividend / Financial Result often appears 2-4 times.
+    #
+    # Two bugs prevented by this approach:
+    #   1. DUPLICATE POINTS — high_value_count was incremented for every raw
+    #      entry, so BSE + NSE copies both counted, inflating the metric.
+    #   2. STALE RE-SURFACING — keeping the highest effective_score per category
+    #      meant a Day-2 duplicate (fresh decay) would beat the Day-1 original,
+    #      making old news appear relevant for an extra day.
+    #
+    # Fix: track max RAW score and OLDEST (minimum) decay separately.
+    # Effective score = best_raw × oldest_decay — this way a late-arriving
+    # duplicate never resets the freshness clock.
+    cat_raw: dict = {}    # base_category → max raw filing score
+    cat_decay: dict = {}  # base_category → min (oldest) decay weight
+
     for entry in entries:
         cat, raw_score = classify_filing(
             entry.get('title', ''),
@@ -716,59 +725,45 @@ def calculate_stock_rating(entries: list, face_value: float = None,
             face_value,
         )
         decay = _time_decay(entry.get('pub_date') or entry.get('fetch_timestamp', ''), now)
-        effective_score = round(raw_score * decay, 1)
-        
-        all_effective_scores.append(effective_score)
-        categories[cat] = categories.get(cat, 0) + 1
-        if effective_score >= hv_threshold:
-            high_value_count += 1
-
-        # Keep only the best score per *base* category (de-dup BSE/NSE
-        # duplicates even when sub-classification differs, e.g.
-        # 'Dividend - Final (₹24/sh)' vs 'Dividend').
         base = _base_category(cat)
-        if base not in best_per_cat or effective_score > best_per_cat[base]:
-            best_per_cat[base] = effective_score
+
+        categories[cat] = categories.get(cat, 0) + 1  # kept for display breakdown
+
+        # Best raw score for this category (highest confidence classification wins)
+        if base not in cat_raw or raw_score > cat_raw[base]:
+            cat_raw[base] = raw_score
+        # Oldest decay for this category — prevents stale duplicates resetting freshness
+        if base not in cat_decay or decay < cat_decay[base]:
+            cat_decay[base] = decay
+
+    # Build deduped effective scores: best raw × oldest decay per category
+    best_per_cat: dict = {b: round(cat_raw[b] * cat_decay[b], 1) for b in cat_raw}
+
+    # high_value_count: count only distinct deduped categories (no BSE+NSE inflation)
+    high_value_count = sum(1 for s in best_per_cat.values() if s >= hv_threshold)
 
     # Use de-duped scores for rating calculation
     scored_entries = sorted(best_per_cat.values(), reverse=True)
-    
+
     # Rating formula:
     # 1. Weighted average of top de-duped scores (one per category)
     top_n = min(RATING_FORMULA["top_n"], len(scored_entries))
     weights = RATING_FORMULA["weights"][:top_n]
     weighted_sum = sum(s * w for s, w in zip(scored_entries[:top_n], weights))
     weighted_avg = weighted_sum / sum(weights[:top_n]) if weights else 0
-    
-    # 2. Diversity bonus: distinct high-value categories
-    high_cats = set()
-    for entry in entries:
-        cat, raw_score = classify_filing(
-            entry.get('title', ''),
-            entry.get('description', ''),
-            entry.get('link', ''),
-            entry.get('filing_content', ''),
-            face_value,
-        )
-        decay = _time_decay(entry.get('pub_date') or entry.get('fetch_timestamp', ''), now)
-        if raw_score * decay >= hv_threshold:
-            high_cats.add(_base_category(cat))
+
+    # 2. Diversity bonus: distinct high-value categories (from deduped set, no re-classify loop)
+    high_cats = {b for b, s in best_per_cat.items() if s >= hv_threshold}
     diversity_bonus = min(
         len(high_cats) * RATING_FORMULA["diversity_bonus_per_category"],
         RATING_FORMULA["diversity_bonus_max"],
     )
-    
-    # 3. Volume bonus: count distinct categories with recent activity
-    #    (not raw filing count — duplicates from BSE/NSE shouldn't boost score)
-    recent_cats = set()
-    for e in entries:
-        d = _time_decay(e.get('pub_date') or e.get('fetch_timestamp', ''), now)
-        if d >= RATING_FORMULA["recent_decay_threshold"]:
-            cat, _ = classify_filing(
-                e.get('title', ''), e.get('description', ''),
-                e.get('link', ''), e.get('filing_content', ''), face_value,
-            )
-            recent_cats.add(_base_category(cat))
+
+    # 3. Volume bonus: distinct categories whose OLDEST occurrence is still fresh.
+    #    Using the oldest decay per category ensures a late-arriving duplicate
+    #    doesn't make a stale event qualify as "recent activity".
+    recent_threshold = RATING_FORMULA["recent_decay_threshold"]
+    recent_cats = {b for b, d in cat_decay.items() if d >= recent_threshold}
     recent_count = len(recent_cats)
     volume_bonus = min(
         recent_count * RATING_FORMULA["volume_bonus_per_filing"],
