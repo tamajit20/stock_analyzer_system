@@ -47,7 +47,12 @@ def _fmt_ist(dt) -> str:
 def _normalize_dividend_title(title: str) -> str:
     """Collapse a dividend/corporate-action title into a comparable key."""
     txt = (title or '').lower()
+    # Strip BSE/NSE numeric codes in parentheses e.g. "Lodha Ltd (543287)"
+    txt = re.sub(r'\([\d]+\)', ' ', txt)
     txt = re.sub(r'[^a-z0-9]+', ' ', txt)
+    # Normalize common company suffix variants so "ltd" == "limited"
+    txt = re.sub(r'\blimited\b', 'ltd', txt)
+    txt = re.sub(r'\bltd\.?\b', 'ltd', txt)
     tokens = [
         token for token in txt.split()
         if token not in {
@@ -120,8 +125,12 @@ def _build_dividend_events(rows: List[dict]) -> List[dict]:
                 best_event = event
 
         if best_event and best_score > 0:
-            if best_event.get('amount') is None and amount is not None:
-                best_event['amount'] = float(amount)
+            if amount is not None:
+                existing_amt = best_event.get('amount')
+                # Override the existing amount if it was a flag (1.0) and we now have
+                # a real rate, or if the existing amount is None.
+                if existing_amt is None or (existing_amt == 1.0 and float(amount) != 1.0):
+                    best_event['amount'] = float(amount)
             if amount is not None and isinstance(fetch_ts, datetime):
                 best_event['amount_ts'] = fetch_ts
                 best_event['has_amount_row'] = True
@@ -146,6 +155,17 @@ def _build_dividend_events(rows: List[dict]) -> List[dict]:
         if amount is None and not ex_date:
             continue
 
+        # If the corporate_action label encodes the real rate (e.g. "Final Dividend @Rs4.25")
+        # but the stored amount is the presence-flag 1, extract the real rate from the label.
+        stored_amount = float(amount) if amount is not None else None
+        if stored_amount == 1.0 and corporate_action:
+            _ca_m = re.search(r'@Rs\s*([\d.]+)', corporate_action)
+            if _ca_m:
+                try:
+                    stored_amount = float(_ca_m.group(1))
+                except ValueError:
+                    pass
+
         events.append({
             'date': _fmt_ist(fetch_ts),
             'fetch_timestamp': fetch_ts,
@@ -153,7 +173,7 @@ def _build_dividend_events(rows: List[dict]) -> List[dict]:
             'title_key': title_key,
             'corporate_action': corporate_action,
             'action_key': action_key,
-            'amount': float(amount) if amount is not None else None,
+            'amount': stored_amount,
             'ex_date': str(ex_date) if ex_date else '',
             'amount_ts': fetch_ts if amount is not None and isinstance(fetch_ts, datetime) else None,
             'ex_date_ts': fetch_ts if ex_date and isinstance(fetch_ts, datetime) else None,
@@ -714,6 +734,28 @@ def get_top_stocks(page: int = 1, per_page: int = 50, search: str = '', days: in
         except Exception as _fe:
             logger.debug("financial_results not available yet: %s", _fe)
 
+        # Batch-load recent EOD volume (last 30 days) for all symbols in view.
+        # Used in calculate_stock_rating() for the EOD volume trend bonus.
+        eod_vol_data: Dict[str, list] = {}   # symbol -> [{'volume': N}, ...] newest first
+        try:
+            cursor.execute("""
+                SELECT e.symbol, e.trade_date, e.volume
+                FROM eod_prices e
+                INNER JOIN (SELECT DISTINCT symbol FROM raw_5min_snapshots) s
+                    ON e.symbol = s.symbol
+                WHERE e.trade_date >= DATEADD(DAY, -35, CAST(GETDATE() AS DATE))
+                ORDER BY e.symbol, e.trade_date DESC
+            """)
+            for row in cursor.fetchall():
+                sym = str(row[0]) if row[0] else ''
+                if not sym:
+                    continue
+                if sym not in eod_vol_data:
+                    eod_vol_data[sym] = []
+                eod_vol_data[sym].append({'volume': int(row[2]) if row[2] else 0})
+        except Exception as _ve:
+            logger.debug("eod_prices volume batch-load failed: %s", _ve)
+
         stocks = []
         lu = _get_symbol_lookup()
         for row in company_rows:
@@ -724,6 +766,7 @@ def get_top_stocks(page: int = 1, per_page: int = 50, search: str = '', days: in
                 face_value=fv,
                 financial_data=fin_latest.get(sym),
                 financial_history=fin_history.get(sym),
+                eod_volume_data=eod_vol_data.get(sym),
             )
             stocks.append({
                 'symbol': sym,
@@ -742,6 +785,7 @@ def get_top_stocks(page: int = 1, per_page: int = 50, search: str = '', days: in
                 'diversity_bonus': rating['diversity_bonus'],
                 'volume_bonus': rating['volume_bonus'],
                 'financial_health_bonus': rating['financial_health_bonus'],
+                'eod_vol_trend_bonus': rating['eod_vol_trend_bonus'],
                 'top_scores': rating['top_scores'],
             })
         
@@ -1354,6 +1398,22 @@ def api_signal_scores():
             except Exception:
                 pass  # financial_results may be empty
 
+            # Batch-load EOD prices (last 30 days) for ALL symbols in ONE query
+            eod_by_symbol: Dict = {}
+            try:
+                cursor.execute("""
+                    SELECT * FROM (
+                        SELECT *, ROW_NUMBER() OVER (PARTITION BY symbol ORDER BY trade_date DESC) AS _rn
+                        FROM eod_prices
+                        WHERE trade_date >= DATEADD(DAY, -30, GETDATE())
+                    ) t WHERE _rn <= 30
+                """)
+                for r in _rows_to_dicts(cursor):
+                    r.pop('_rn', None)
+                    eod_by_symbol.setdefault(r['symbol'], []).append(r)
+            except Exception:
+                pass  # eod_prices may not yet have data
+
             conn.close()
 
             db = DatabaseConnection()
@@ -1367,6 +1427,8 @@ def api_signal_scores():
             # Patch financial_results model to use pre-loaded data (prevents double DB access)
             scorer.fin_results_model.get_latest = lambda sym, standalone_only=True: next(iter(fin_by_symbol.get(sym, [])), None)
             scorer.fin_results_model.get_last_n = lambda sym, n=5, standalone_only=True: list(fin_by_symbol.get(sym, []))[:n]
+            # Patch EOD model to use pre-loaded data
+            scorer.eod_model.get_recent = lambda sym, days=60: eod_by_symbol.get(sym, [])
             classifier = SignalClassifier()
 
             results = []
@@ -1420,6 +1482,7 @@ def api_signal_scores():
                         "fii": breakdown.get("fii", 0),
                         "governance": breakdown.get("governance", 0),
                         "filing": breakdown.get("filing", 0),
+                        "price_momentum": breakdown.get("price_momentum", 0),
                         "historical_adj": historical.get("net_adjustment", 0),
                         "archive_days": historical.get("archive_days_available", 0),
                         "snapshot_count": snap_count,
@@ -1439,7 +1502,7 @@ def api_signal_scores():
                         "signal_type": "ERROR",
                         "signal_desc": "Scoring failed",
                         "insider": 0, "financial": 0, "fii": 0,
-                        "governance": 0, "filing": 0,
+                        "governance": 0, "filing": 0, "price_momentum": 0,
                         "historical_adj": 0, "archive_days": 0,
                         "snapshot_count": 0,
                         "score_delta": None, "convergence_count": 0,
@@ -2023,17 +2086,18 @@ def api_active_signals():
             except Exception:
                 bd = {}
             signals.append({
-                'symbol':       r['symbol'],
-                'score':        float(r.get('signal_score') or 0),
-                'signal_type':  r.get('signal_type') or 'NEUTRAL',
-                'prediction':   r.get('prediction') or '',
-                'timeline':     r.get('timeline') or '',
-                'signal_time':  _fmt_ist(r.get('signal_time')),
-                'insider':      round(float(bd.get('insider') or 0), 1),
-                'financial':    round(float(bd.get('financial') or 0), 1),
-                'fii':          round(float(bd.get('fii') or 0), 1),
-                'governance':   round(float(bd.get('governance') or 0), 1),
-                'filing':       round(float(bd.get('filing') or 0), 1),
+                'symbol':         r['symbol'],
+                'score':          float(r.get('signal_score') or 0),
+                'signal_type':    r.get('signal_type') or 'NEUTRAL',
+                'prediction':     r.get('prediction') or '',
+                'timeline':       r.get('timeline') or '',
+                'signal_time':    _fmt_ist(r.get('signal_time')),
+                'insider':        round(float(bd.get('insider') or 0), 1),
+                'financial':      round(float(bd.get('financial') or 0), 1),
+                'fii':            round(float(bd.get('fii') or 0), 1),
+                'governance':     round(float(bd.get('governance') or 0), 1),
+                'filing':         round(float(bd.get('filing') or 0), 1),
+                'price_momentum': round(float(bd.get('price_momentum') or 0), 1),
                 'snapshot_count': int(bd.get('snapshot_count') or 0),
             })
 
@@ -2516,6 +2580,49 @@ def api_company_detail(symbol):
 
     except Exception as e:
         logger.error(f"api_company_detail error for {symbol}: {e}", exc_info=True)
+        return jsonify({'error': str(e)}), 500
+
+# ============================================================================
+
+# ============================================================================
+# PRICE HISTORY API
+# ============================================================================
+
+@app.route('/api/price-history/<symbol>')
+def api_price_history(symbol):
+    """Return up to 252 trading days of EOD price data for a symbol, oldest-first."""
+    try:
+        conn = get_db_connection()
+        cursor = conn.cursor()
+        cursor.execute("""
+            SELECT TOP 252
+                trade_date, open_price, high_price, low_price, close_price,
+                prev_close, pct_change, volume, turnover_crores,
+                deliverable_qty, delivery_pct
+            FROM eod_prices
+            WHERE symbol = ?
+            ORDER BY trade_date DESC
+        """, (symbol,))
+        rows = []
+        for r in cursor.fetchall():
+            rows.append({
+                'date':             str(r[0])[:10] if r[0] else '',
+                'open':             float(r[1]) if r[1] is not None else None,
+                'high':             float(r[2]) if r[2] is not None else None,
+                'low':              float(r[3]) if r[3] is not None else None,
+                'close':            float(r[4]) if r[4] is not None else None,
+                'prev_close':       float(r[5]) if r[5] is not None else None,
+                'pct_change':       float(r[6]) if r[6] is not None else None,
+                'volume':           int(r[7]) if r[7] is not None else None,
+                'turnover_crores':  float(r[8]) if r[8] is not None else None,
+                'deliverable_qty':  int(r[9]) if r[9] is not None else None,
+                'delivery_pct':     float(r[10]) if r[10] is not None else None,
+            })
+        conn.close()
+        rows.reverse()  # oldest first for chart display
+        return jsonify({'symbol': symbol, 'rows': rows})
+    except Exception as e:
+        logger.error(f"api_price_history error for {symbol}: {e}", exc_info=True)
         return jsonify({'error': str(e)}), 500
 
 # ============================================================================

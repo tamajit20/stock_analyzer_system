@@ -530,16 +530,27 @@ class NotificationSystem {
 
                 // Only notify if not seeding
                 if (!isFirstCheck) {
-                    const parts = [];
-                    if (stock.top_category) parts.push(`Top: ${stock.top_category}`);
-                    if (stock.high_value_count) parts.push(`${stock.high_value_count} high-value filings`);
-                    if (stock.activity_level) parts.push(`Activity: ${stock.activity_level}`);
-                    const catBreak = stock.category_breakdown || {};
-                    const cats = Object.entries(catBreak).sort((a,b) => b[1]-a[1]).slice(0,3)
-                        .map(([k,v]) => `${k}: ${v}`).join(', ');
-                    if (cats) parts.push(cats);
-                    const detail = parts.join('; ') || 'New high score';
-                    this.notifyHighScoreStock(stock.symbol, Math.round(score), stock.name || '', detail);
+                    // Check rating-band preference before firing
+                    const np = (typeof loadNotifPrefs === 'function') ? loadNotifPrefs() : {};
+                    const r  = Math.round(score);
+                    let ratingOk;
+                    if (r >= 80)      ratingOk = np.rating_very_high !== false;
+                    else if (r >= 60) ratingOk = np.rating_high      !== false;
+                    else if (r >= 40) ratingOk = np.rating_medium    === true;
+                    else              ratingOk = np.rating_low       === true;
+
+                    if (ratingOk) {
+                        const parts = [];
+                        if (stock.top_category) parts.push(`Top: ${stock.top_category}`);
+                        if (stock.high_value_count) parts.push(`${stock.high_value_count} high-value filings`);
+                        if (stock.activity_level) parts.push(`Activity: ${stock.activity_level}`);
+                        const catBreak = stock.category_breakdown || {};
+                        const cats = Object.entries(catBreak).sort((a,b) => b[1]-a[1]).slice(0,3)
+                            .map(([k,v]) => `${k}: ${v}`).join(', ');
+                        if (cats) parts.push(cats);
+                        const detail = parts.join('; ') || 'New high score';
+                        this.notifyHighScoreStock(stock.symbol, r, stock.name || '', detail);
+                    }
                 }
                 updated[stock.symbol] = fingerprint;
             });
@@ -580,18 +591,30 @@ class NotificationSystem {
                 if (seen[signal.symbol] === fingerprint) return;
 
                 if (!isFirstCheck) {
-                    const parts = [];
-                    if (signal.signal_desc) parts.push(signal.signal_desc);
-                    const comps = [];
-                    if (signal.insider > 0) comps.push(`Insider: ${Math.round(signal.insider)}`);
-                    if (signal.financial > 0) comps.push(`Financial: ${Math.round(signal.financial)}`);
-                    if (signal.fii > 0) comps.push(`FII: ${Math.round(signal.fii)}`);
-                    if (signal.governance > 0) comps.push(`Governance: ${Math.round(signal.governance)}`);
-                    if (signal.filing > 0) comps.push(`Filing: ${Math.round(signal.filing)}`);
-                    if (comps.length) parts.push(comps.join(', '));
-                    if (signal.historical_adj) parts.push(`Hist adj: ${signal.historical_adj > 0 ? '+' : ''}${Math.round(signal.historical_adj)}`);
-                    const detail = parts.join(' | ') || 'New buy signal';
-                    this.notifyNewSignal(signal.symbol, signalType, score || 0, detail);
+                    // Check score-band preference before firing
+                    const np = (typeof loadNotifPrefs === 'function') ? loadNotifPrefs() : {};
+                    const sc = score || 0;
+                    let scoreOk;
+                    if (sc >= 90)      scoreOk = np.score_90plus  !== false;
+                    else if (sc >= 80) scoreOk = np.score_80plus  !== false;
+                    else if (sc >= 70) scoreOk = np.score_70plus  !== false;
+                    else if (sc >= 60) scoreOk = np.score_60plus  === true;
+                    else               scoreOk = np.score_below60 === true;
+
+                    if (scoreOk) {
+                        const parts = [];
+                        if (signal.signal_desc) parts.push(signal.signal_desc);
+                        const comps = [];
+                        if (signal.insider > 0) comps.push(`Insider: ${Math.round(signal.insider)}`);
+                        if (signal.financial > 0) comps.push(`Financial: ${Math.round(signal.financial)}`);
+                        if (signal.fii > 0) comps.push(`FII: ${Math.round(signal.fii)}`);
+                        if (signal.governance > 0) comps.push(`Governance: ${Math.round(signal.governance)}`);
+                        if (signal.filing > 0) comps.push(`Filing: ${Math.round(signal.filing)}`);
+                        if (comps.length) parts.push(comps.join(', '));
+                        if (signal.historical_adj) parts.push(`Hist adj: ${signal.historical_adj > 0 ? '+' : ''}${Math.round(signal.historical_adj)}`);
+                        const detail = parts.join(' | ') || 'New buy signal';
+                        this.notifyNewSignal(signal.symbol, signalType, score || 0, detail);
+                    }
                 }
                 updated[signal.symbol] = fingerprint;
             });

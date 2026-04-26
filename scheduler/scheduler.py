@@ -8,6 +8,7 @@ from apscheduler.triggers.date import DateTrigger
 from apscheduler.triggers.interval import IntervalTrigger
 from apscheduler.triggers.cron import CronTrigger
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 import logging
 from typing import Dict, Callable
 
@@ -97,6 +98,9 @@ class BackgroundTaskScheduler:
             'hourly_healthcheck': self.health_check,
             'sector_refresh': self.refresh_sector_data,
             'upcoming_events_alert': self.run_upcoming_events_alerts,
+            'eod_download': self.run_eod_download,
+            'corporate_action_parse': self.run_corporate_action_parse,
+            'eod_archival': self.run_eod_archival,
         }.get(job_id)
 
     def trigger_job_now(self, job_id: str) -> bool:
@@ -240,6 +244,26 @@ class BackgroundTaskScheduler:
             trigger=CronTrigger(hour=6, minute=0),
             id="sector_refresh",
             name="Daily Sector Data Refresh",
+        )
+
+        # EOD price download - daily at 6:30 PM IST (NSE Bhavcopy is published ~6 PM)
+        self.scheduler.add_job(
+            lambda: self._timed_job('eod_download', self.run_eod_download),
+            trigger=CronTrigger(hour=18, minute=30),
+            id="eod_download",
+            name="Daily EOD Price Download (NSE Bhavcopy)",
+        )
+
+        # Note: corporate_action_parse is NO longer a scheduled cron job.
+        # CA files are parsed inline during each sync cycle when the feed arrives.
+        # run_corporate_action_parse() is kept for manual/catch-up triggers only.
+
+        # EOD archival - daily at midnight (move >5yr data to eod_prices_history)
+        self.scheduler.add_job(
+            lambda: self._timed_job('eod_archival', self.run_eod_archival),
+            trigger=CronTrigger(hour=0, minute=5),
+            id="eod_archival",
+            name="Nightly EOD Archive (>5yr to history)",
         )
 
         # Upcoming events – daily noon digest (once every day, 5-day lookahead)
@@ -548,6 +572,52 @@ class BackgroundTaskScheduler:
                 logger.warning("Sector data download failed")
         except Exception as e:
             logger.error(f"Sector data refresh failed: {e}")
+
+    def run_corporate_action_parse(self, db: DatabaseConnection = None):
+        """Parse corporate action XML files from archive into the corporate_actions table.
+        Used for manual/catch-up triggers (days_back=7).  Under normal operation CA files
+        are parsed inline in the sync cycle the moment they arrive — no cron job needed."""
+        try:
+            logger.info("Starting corporate action parsing (catch-up)...")
+            from parsers.corporate_action_parser import process_corporate_action_files
+            from config import ARCHIVE_DIR
+            archive_root = Path(ARCHIVE_DIR)
+            active_db = db or self.db
+            total = process_corporate_action_files(archive_root, active_db, days_back=7)
+            logger.info("Corporate action parse complete: %d actions stored", total)
+        except Exception as e:
+            logger.error("Corporate action parse failed: %s", e)
+
+    def run_eod_archival(self, db: DatabaseConnection = None):
+        """Move EOD price rows older than 5 years from eod_prices → eod_prices_history.
+        Runs nightly at 00:05 IST."""
+        try:
+            logger.info("Starting EOD price archival (>5yr)...")
+            from database.models_sqlserver import EodPricesHistoryModel
+            hist_model = EodPricesHistoryModel(db or self.db)
+            archived = hist_model.archive_old_records(years=5)
+            logger.info("EOD archival complete: %d rows moved to history", archived)
+        except Exception as e:
+            logger.error("EOD archival failed: %s", e)
+
+    def run_eod_download(self, db: DatabaseConnection = None):
+        """Download NSE Bhavcopy EOD prices for today and store into eod_prices table.
+        Runs daily at 6:30 PM IST — NSE publishes Bhavcopy ~6 PM after market close."""
+        try:
+            logger.info("Starting EOD price download...")
+            from download_eod import download_for_date
+            from datetime import date as _date
+            today = _now_ist().date()
+            result = download_for_date(today, db or self.db)
+            status = result.get("status")
+            rows = result.get("rows", 0)
+            if status == "ok":
+                logger.info("EOD download complete: %d rows stored for %s", rows, today)
+            else:
+                logger.warning("EOD download for %s: %s (%s)",
+                               today, status, result.get("message", ""))
+        except Exception as e:
+            logger.error("EOD download failed: %s", e)
 
     def run_upcoming_events_alerts(self, db: DatabaseConnection = None, mode: str = 'daily_noon'):
         """Push upcoming-event notifications to notification_history.

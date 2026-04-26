@@ -2614,3 +2614,80 @@ html, body {
     line-height: 1;
 }
 .ue-link:hover { color: #3b82f6; }
+
+/* -- Price Chart tab ------------------------------------------------------- */
+.cdm-price-header {
+    background: #f8fafc;
+    border: 1px solid #e2e8f0;
+    border-radius: 10px;
+    padding: 14px 16px;
+    margin-bottom: 12px;
+}
+.cdm-price-current {
+    display: flex;
+    align-items: baseline;
+    gap: 10px;
+    margin-bottom: 12px;
+    flex-wrap: wrap;
+}
+.cdm-price-value {
+    font-size: 1.7rem;
+    font-weight: 800;
+    color: #0f172a;
+    letter-spacing: -0.5px;
+}
+.cdm-price-change { font-size: 1rem; font-weight: 700; }
+.cdm-price-date { font-size: 0.75rem; color: #94a3b8; margin-left: auto; }
+.cdm-price-stats-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(110px, 1fr));
+    gap: 8px;
+}
+.cdm-price-stat {
+    display: flex;
+    flex-direction: column;
+    background: #ffffff;
+    border: 1px solid #e2e8f0;
+    border-radius: 6px;
+    padding: 6px 10px;
+    min-width: 0;
+}
+.cdm-price-stat-l {
+    font-size: 0.65rem;
+    font-weight: 600;
+    text-transform: uppercase;
+    color: #94a3b8;
+    letter-spacing: 0.4px;
+    margin-bottom: 3px;
+}
+.cdm-price-stat-v {
+    font-size: 0.82rem;
+    font-weight: 700;
+    color: #334155;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+.cdm-price-period-bar {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px;
+    padding: 8px 0 4px;
+}
+.cdm-price-period-btn {
+    border: 1px solid #cbd5e1;
+    background: #ffffff;
+    color: #475569;
+    border-radius: 999px;
+    padding: 5px 11px;
+    font-size: 0.73rem;
+    font-weight: 700;
+    cursor: pointer;
+    transition: all 0.13s ease;
+    line-height: 1;
+}
+.cdm-price-period-btn:hover:not(:disabled) { border-color: #93c5fd; color: #1d4ed8; }
+.cdm-price-period-btn.active { background: #dbeafe; border-color: #60a5fa; color: #1d4ed8; }
+.cdm-price-period-btn:disabled { opacity: 0.35; cursor: default; }
+.cdm-price-chart-wrap canvas { max-height: 240px !important; }
+.cdm-vol-chart-wrap canvas { max-height: 70px !important; }

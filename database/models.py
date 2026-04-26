@@ -13,6 +13,9 @@ from database.models_sqlserver import (
     AlertModel,
     ArchiveModel,
     FinancialResultsModel,
+    EodPricesModel,
+    EodPricesHistoryModel,
+    CorporateActionsModel,
     DatabaseInitializer,
 )
 
@@ -25,5 +28,8 @@ __all__ = [
     'AlertModel',
     'ArchiveModel',
     'FinancialResultsModel',
+    'EodPricesModel',
+    'EodPricesHistoryModel',
+    'CorporateActionsModel',
     'DatabaseInitializer',
 ]

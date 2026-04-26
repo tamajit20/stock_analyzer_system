@@ -1020,12 +1020,13 @@ function renderInsiderTradesTable(trades) {
 function renderSignalReasons(s) {
     const r = s.reasons || {};
     const comps = [
-        { key: 'insider',    label: 'Insider Trading',   color: '#6366f1', score: s.insider },
-        { key: 'financial',  label: 'Financial Metrics', color: '#10b981', score: s.financial },
-        { key: 'fii',        label: 'FII Activity',      color: '#f59e0b', score: s.fii },
-        { key: 'governance', label: 'Governance',        color: '#8b5cf6', score: s.governance },
-        { key: 'filing',     label: 'Filings',           color: '#3b82f6', score: s.filing },
-        { key: 'historical', label: 'Historical Trend',  color: '#6b7280', score: null },
+        { key: 'insider',         label: 'Insider Trading',   color: '#6366f1', score: s.insider },
+        { key: 'financial',       label: 'Financial Metrics', color: '#10b981', score: s.financial },
+        { key: 'fii',             label: 'FII Activity',      color: '#f59e0b', score: s.fii },
+        { key: 'governance',      label: 'Governance',        color: '#8b5cf6', score: s.governance },
+        { key: 'filing',          label: 'Filings',           color: '#3b82f6', score: s.filing },
+        { key: 'price_momentum',  label: 'Price Momentum',    color: '#ef4444', score: s.price_momentum ?? null },
+        { key: 'historical',      label: 'Historical Trend',  color: '#6b7280', score: null },
     ];
     const cards = comps.map(c => {
         const text = r[c.key] || 'No data available';
@@ -1102,11 +1103,12 @@ function signalTypeBadge(type) {
 
 function componentBars(s) {
     const comps = [
-        { key: 'insider', label: 'INS', color: '#6366f1' },
-        { key: 'financial', label: 'FIN', color: '#10b981' },
-        { key: 'fii', label: 'FII', color: '#f59e0b' },
-        { key: 'governance', label: 'GOV', color: '#8b5cf6' },
-        { key: 'filing', label: 'FIL', color: '#3b82f6' },
+        { key: 'insider',        label: 'INS', color: '#6366f1' },
+        { key: 'financial',      label: 'FIN', color: '#10b981' },
+        { key: 'fii',            label: 'FII', color: '#f59e0b' },
+        { key: 'governance',     label: 'GOV', color: '#8b5cf6' },
+        { key: 'filing',         label: 'FIL', color: '#3b82f6' },
+        { key: 'price_momentum', label: 'MOM', color: '#ef4444' },
     ];
     const wt = s.weights || {};
     return `<div class="component-bars">${comps.map(c => {
@@ -1145,6 +1147,17 @@ const NOTIF_PREF_DEFAULTS = {
     signal_hold: true,
     signal_watch: true,
     signal_sell: true,
+    // Signal Score bands — filter "📈 BUY Signal" notifications by total_score
+    score_90plus:  true,
+    score_80plus:  true,
+    score_70plus:  true,
+    score_60plus:  false,
+    score_below60: false,
+    // Recent Mover Rating — filter "🌟 High Scoring Stock" notifications by rating_score
+    rating_very_high: true,
+    rating_high:      true,
+    rating_medium:    false,
+    rating_low:       false,
 };
 
 function loadNotifPrefs() {
@@ -1163,6 +1176,33 @@ function saveNotifPrefs(prefs) {
 function notifMatchesPref(n, prefs) {
     const title = (n.title || '').toLowerCase();
     const type  = (n.type  || '').toLowerCase();
+
+    // 🌟 High Scoring Stock → Recent Mover Rating filter
+    if (title.includes('high scoring stock')) {
+        const m = (n.message || '').match(/rating\s+(\d+)/i);
+        if (m) {
+            const r = parseInt(m[1], 10);
+            if (r >= 80) return prefs.rating_very_high;
+            if (r >= 60) return prefs.rating_high;
+            if (r >= 40) return prefs.rating_medium;
+            return prefs.rating_low;
+        }
+        return prefs.rating_very_high;  // fallback: use Very High pref
+    }
+
+    // 📈 BUY Signal → Signal Score filter
+    if (title.includes('buy signal')) {
+        const m = (n.message || '').match(/score:\s*([\d.]+)/i);
+        if (m) {
+            const sc = parseFloat(m[1]);
+            if (sc >= 90) return prefs.score_90plus;
+            if (sc >= 80) return prefs.score_80plus;
+            if (sc >= 70) return prefs.score_70plus;
+            if (sc >= 60) return prefs.score_60plus;
+            return prefs.score_below60;
+        }
+        return prefs.score_70plus;  // fallback: use Score 70+ pref
+    }
 
     // Signal alerts (inserted by signal scorer with notif_type = signal)
     if (type === 'signal' || title.includes('strong buy'))  { return prefs.signal_strong_buy; }
@@ -1322,11 +1362,12 @@ function asSignalCard(s) {
     }[s.signal_type] || 'signal-error';
 
     const components = [
-        { label: 'INS', val: s.insider,    color: '#6366f1' },
-        { label: 'FIN', val: s.financial,  color: '#10b981' },
-        { label: 'FII', val: s.fii,        color: '#f59e0b' },
-        { label: 'GOV', val: s.governance, color: '#8b5cf6' },
-        { label: 'FIL', val: s.filing,     color: '#0ea5e9' },
+        { label: 'INS', val: s.insider,        color: '#6366f1' },
+        { label: 'FIN', val: s.financial,      color: '#10b981' },
+        { label: 'FII', val: s.fii,            color: '#f59e0b' },
+        { label: 'GOV', val: s.governance,     color: '#8b5cf6' },
+        { label: 'FIL', val: s.filing,         color: '#0ea5e9' },
+        { label: 'MOM', val: s.price_momentum ?? 0, color: '#ef4444' },
     ];
     const barsHtml = components.map(c => {
         const pct = Math.min(100, c.val).toFixed(0);
@@ -1355,7 +1396,7 @@ function asSignalCard(s) {
 }
 
 function asExitCard(s) {
-    return `<div class="as-card as-card-exit">
+    return `<div class="as-card as-card-exit as-clickable" onclick="openCompanyDetailModal('${escapeHtml(s.symbol)}')">
         <div class="as-card-header">
             <span class="as-symbol">${escapeHtml(s.symbol)}</span>
             <span class="signal-type-badge signal-sell">EXIT SIGNAL</span>
@@ -1367,6 +1408,7 @@ function asExitCard(s) {
         </div>
         <div class="as-prediction">Consider booking profits or reviewing position</div>
         <div class="as-card-footer">${escapeHtml(s.signal_time || '')}</div>
+        <div class="as-card-view-btn">&#128269; View Details</div>
     </div>`;
 }
 // ─────────────────────────────────────────────────────────────────────────────
@@ -1433,7 +1475,7 @@ function openCompanyDetailModal(symbol) {
     document.querySelectorAll('.cdm-section').forEach(s => s.classList.remove('active'));
     document.getElementById('cdm-overview').classList.add('active');
     document.getElementById('cdm-overview').innerHTML = '<div class="cdm-loading">Loading…</div>';
-    ['financials','holdings','dividends','filings'].forEach(t => {
+    ['financials','holdings','dividends','filings','price'].forEach(t => {
         document.getElementById('cdm-' + t).innerHTML = '';
     });
 
@@ -2011,6 +2053,211 @@ function _renderCdmFilings(symbol, data) {
         });
 }
 
+// ── Price Chart tab ───────────────────────────────────────────────────────────
+const _priceCache = {};
+
+function _loadCdmPrice(symbol) {
+    const el = document.getElementById('cdm-price');
+    if (_priceCache[symbol]) { _renderCdmPrice(symbol, _priceCache[symbol]); return; }
+    el.innerHTML = '<div class="cdm-loading">Loading price data\u2026</div>';
+    fetch('/api/price-history/' + encodeURIComponent(symbol))
+        .then(r => r.json())
+        .then(data => { _priceCache[symbol] = data; _renderCdmPrice(symbol, data); })
+        .catch(() => { el.innerHTML = '<div class="cdm-no-data">Failed to load price data.</div>'; });
+}
+
+function _fmtVol(v) {
+    if (!v) return '\u2014';
+    if (v >= 1e7) return (v / 1e7).toFixed(2) + '\u00a0Cr';
+    if (v >= 1e5) return (v / 1e5).toFixed(1) + '\u00a0L';
+    return v.toLocaleString();
+}
+
+function _renderCdmPrice(symbol, data) {
+    const el = document.getElementById('cdm-price');
+    const allRows = (data.rows || []).filter(r => r.close !== null);
+    if (!allRows.length) {
+        el.innerHTML = '<div class="cdm-no-data">No EOD price data yet. Data is collected daily after 18:30\u00a0IST.</div>';
+        return;
+    }
+
+    const PERIODS = [
+        { label: '1D', n: 1 },   { label: '2D', n: 2 },
+        { label: '3D', n: 3 },   { label: '4D', n: 4 },
+        { label: '5D', n: 5 },   { label: '1W', n: 7 },
+        { label: '15D', n: 15 }, { label: '1M', n: 22 },
+        { label: '2M', n: 44 },  { label: '3M', n: 66 },
+        { label: '6M', n: 130 }, { label: '1Y', n: 252 },
+        { label: '2Y', n: 504 }, { label: '3Y', n: 756 },
+        { label: '5Y', n: 1260 },
+    ];
+
+    const latest = allRows[allRows.length - 1];
+    const isUp = (latest.pct_change || 0) >= 0;
+    const cc = isUp ? '#10b981' : '#ef4444';
+    const sign = isUp ? '+' : '';
+    const hiArr = allRows.map(r => r.high).filter(v => v != null);
+    const loArr = allRows.map(r => r.low).filter(v => v > 0);
+    const w52h = hiArr.length ? Math.max(...hiArr) : null;
+    const w52l = loArr.length ? Math.min(...loArr) : null;
+    const delivTitle = latest.delivery_pct != null
+        ? (latest.delivery_pct >= 50 ? 'Long-term buying dominant' : 'Mostly intraday trading') : '';
+
+    el.innerHTML = `<div class="cdm-price-header">
+  <div class="cdm-price-current">
+    <span class="cdm-price-value">\u20b9${_cdmFmt(latest.close, 2)}</span>
+    <span class="cdm-price-change" style="color:${cc}">${sign}${_cdmFmt(latest.pct_change, 2)}%</span>
+    <span class="cdm-price-date">${latest.date}</span>
+  </div>
+  <div class="cdm-price-stats-grid">
+    <div class="cdm-price-stat"><span class="cdm-price-stat-l">Open</span><span class="cdm-price-stat-v">\u20b9${_cdmFmt(latest.open,2)}</span></div>
+    <div class="cdm-price-stat"><span class="cdm-price-stat-l">High</span><span class="cdm-price-stat-v cdm-pos">\u20b9${_cdmFmt(latest.high,2)}</span></div>
+    <div class="cdm-price-stat"><span class="cdm-price-stat-l">Low</span><span class="cdm-price-stat-v cdm-neg">\u20b9${_cdmFmt(latest.low,2)}</span></div>
+    <div class="cdm-price-stat"><span class="cdm-price-stat-l">Prev Close</span><span class="cdm-price-stat-v">\u20b9${_cdmFmt(latest.prev_close,2)}</span></div>
+    <div class="cdm-price-stat"><span class="cdm-price-stat-l">Volume</span><span class="cdm-price-stat-v">${_fmtVol(latest.volume)}</span></div>
+    <div class="cdm-price-stat"><span class="cdm-price-stat-l">Delivery %</span><span class="cdm-price-stat-v" title="${delivTitle}">${latest.delivery_pct != null ? _cdmFmt(latest.delivery_pct,1)+'%' : '\u2014'}</span></div>
+    <div class="cdm-price-stat"><span class="cdm-price-stat-l">Turnover</span><span class="cdm-price-stat-v">${latest.turnover_crores ? '\u20b9'+_cdmFmt(latest.turnover_crores,1)+'\u00a0Cr' : '\u2014'}</span></div>
+    <div class="cdm-price-stat"><span class="cdm-price-stat-l">52W High*</span><span class="cdm-price-stat-v cdm-pos">${w52h ? '\u20b9'+_cdmFmt(w52h,2) : '\u2014'}</span></div>
+    <div class="cdm-price-stat"><span class="cdm-price-stat-l">52W Low*</span><span class="cdm-price-stat-v cdm-neg">${w52l ? '\u20b9'+_cdmFmt(w52l,2) : '\u2014'}</span></div>
+  </div>
+  <div style="font-size:0.65rem;color:#94a3b8;margin-top:8px">* Based on available data (${allRows.length} trading days)</div>
+</div>
+<div class="cdm-price-period-bar" id="cdmPricePeriodBar"></div>
+<div class="cdm-chart-wrap cdm-price-chart-wrap" style="margin-top:10px"><canvas id="cdmPriceChart"></canvas></div>
+<div style="margin-top:8px;margin-bottom:2px;display:flex;align-items:center;gap:12px;font-size:0.68rem;color:#94a3b8;flex-wrap:wrap">
+  <span style="font-weight:600;color:#cbd5e1">Volume</span>
+  <span style="display:flex;align-items:center;gap:4px"><span style="display:inline-block;width:10px;height:10px;border-radius:2px;background:rgba(16,185,129,0.7)"></span>Price up day</span>
+  <span style="display:flex;align-items:center;gap:4px"><span style="display:inline-block;width:10px;height:10px;border-radius:2px;background:rgba(239,68,68,0.7)"></span>Price down day</span>
+  <span style="color:#475569;font-style:italic">(bar color = price direction, not volume)</span>
+</div>
+<div class="cdm-chart-wrap cdm-vol-chart-wrap" style="margin-top:2px"><canvas id="cdmVolChart"></canvas></div>
+<div id="cdmPriceTableWrap" style="margin-top:12px"></div>`;
+
+    // Period buttons
+    const periodBar = document.getElementById('cdmPricePeriodBar');
+    PERIODS.forEach(p => {
+        const ok = allRows.length >= p.n;
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'cdm-price-period-btn';
+        btn.textContent = p.label;
+        btn.disabled = !ok;
+        btn.dataset.n = p.n;
+        periodBar.appendChild(btn);
+    });
+
+    function renderPeriod(n) {
+        const subset = allRows.slice(-n);
+        const labels = subset.map(r => r.date);
+        const closes = subset.map(r => r.close);
+        const volumes = subset.map(r => r.volume || 0);
+        const upOverall = closes.length < 2 || closes[closes.length - 1] >= closes[0];
+        const lc = upOverall ? '#10b981' : '#ef4444';
+        const fc = upOverall ? 'rgba(16,185,129,0.12)' : 'rgba(239,68,68,0.12)';
+        const pts = subset.length <= 7 ? 5 : subset.length <= 20 ? 3 : 0;
+
+        _destroyCdmChart('priceChart');
+        _cdmCharts['priceChart'] = new Chart(document.getElementById('cdmPriceChart').getContext('2d'), {
+            type: 'line',
+            data: {
+                labels,
+                datasets: [{ label: '\u20b9 Close', data: closes, borderColor: lc, backgroundColor: fc,
+                    borderWidth: 2.5, pointRadius: pts, fill: true, tension: 0.2 }]
+            },
+            options: {
+                responsive: true,
+                interaction: { mode: 'index', intersect: false },
+                plugins: {
+                    legend: { display: false },
+                    tooltip: { callbacks: { label: ctx => '\u20b9' + ctx.parsed.y.toFixed(2) } }
+                },
+                scales: {
+                    x: { ticks: { color: '#64748b', font: { size: 10 }, maxRotation: 45, maxTicksLimit: 12 }, grid: { color: '#1e293b' } },
+                    y: { ticks: { color: '#64748b', font: { size: 10 }, callback: v => '\u20b9' + v.toLocaleString() }, grid: { color: '#1e293b' } },
+                }
+            }
+        });
+
+        _destroyCdmChart('volChart');
+        _cdmCharts['volChart'] = new Chart(document.getElementById('cdmVolChart').getContext('2d'), {
+            type: 'bar',
+            data: {
+                labels,
+                datasets: [{ label: 'Volume', data: volumes,
+                    backgroundColor: subset.map(r => (r.pct_change || 0) >= 0 ? 'rgba(16,185,129,0.55)' : 'rgba(239,68,68,0.55)'),
+                    borderWidth: 0 }]
+            },
+            options: {
+                responsive: true,
+                interaction: { mode: 'index', intersect: false },
+                plugins: {
+                    legend: { display: false },
+                    tooltip: { callbacks: {
+                        title: items => items[0].label,
+                        label: ctx => {
+                            const v = ctx.parsed.y;
+                            const r = subset[ctx.dataIndex];
+                            const dir = (r.pct_change || 0) >= 0 ? '\u25b2' : '\u25bc';
+                            const pct = r.pct_change != null ? ' (price ' + dir + ' ' + Math.abs(r.pct_change).toFixed(2) + '%)' : '';
+                            return 'Vol: ' + (v >= 1e7 ? (v/1e7).toFixed(2)+'Cr' : v >= 1e5 ? (v/1e5).toFixed(2)+'L' : v) + pct;
+                        }
+                    }}
+                },
+                scales: {
+                    x: { display: true, ticks: { color: '#64748b', font: { size: 9 }, maxRotation: 45, maxTicksLimit: 10 }, grid: { display: false } },
+                    y: { grid: { color: '#1e293b' } }
+                }
+            }
+        });
+
+        // OHLCV table for short periods
+        const tw = document.getElementById('cdmPriceTableWrap');
+        if (subset.length <= 30) {
+            const rev = subset.slice().reverse();
+            tw.innerHTML = `<div class="cdm-section-title">OHLCV Details</div>
+            <div class="cdm-table-wrap"><table class="cdm-table">
+              <thead><tr>
+                <th>Date</th><th class="cdm-num">Open</th><th class="cdm-num">High</th>
+                <th class="cdm-num">Low</th><th class="cdm-num">Close</th>
+                <th class="cdm-num">Chg%</th><th class="cdm-num">Volume</th>
+                <th class="cdm-num">Delivery%</th>
+              </tr></thead>
+              <tbody>${rev.map(r => {
+                const up = (r.pct_change || 0) >= 0;
+                const dh = r.delivery_pct != null ? (r.delivery_pct >= 50 ? 'Long-term buying' : 'Mostly intraday') : '';
+                return `<tr>
+                  <td style="white-space:nowrap">${r.date}</td>
+                  <td class="cdm-num">\u20b9${_cdmFmt(r.open,2)}</td>
+                  <td class="cdm-num cdm-pos">\u20b9${_cdmFmt(r.high,2)}</td>
+                  <td class="cdm-num cdm-neg">\u20b9${_cdmFmt(r.low,2)}</td>
+                  <td class="cdm-num" style="font-weight:600">\u20b9${_cdmFmt(r.close,2)}</td>
+                  <td class="cdm-num ${up ? 'cdm-pos' : 'cdm-neg'}">${r.pct_change != null ? (up?'+':'') + _cdmFmt(r.pct_change,2)+'%' : '\u2014'}</td>
+                  <td class="cdm-num">${_fmtVol(r.volume)}</td>
+                  <td class="cdm-num" title="${dh}">${r.delivery_pct != null ? _cdmFmt(r.delivery_pct,1)+'%' : '\u2014'}</td>
+                </tr>`;
+              }).join('')}</tbody>
+            </table></div>`;
+        } else {
+            tw.innerHTML = '';
+        }
+
+        periodBar.querySelectorAll('.cdm-price-period-btn').forEach(b => {
+            b.classList.toggle('active', parseInt(b.dataset.n) === n);
+        });
+    }
+
+    periodBar.addEventListener('click', e => {
+        const btn = e.target.closest('.cdm-price-period-btn');
+        if (!btn || btn.disabled) return;
+        renderPeriod(parseInt(btn.dataset.n));
+    });
+
+    // Default: largest period ≤ 1M that has enough data, else whatever is available
+    const defN = [...PERIODS].reverse().find(p => allRows.length >= p.n && p.n <= 22)?.n
+        || PERIODS.find(p => allRows.length >= p.n)?.n || 1;
+    renderPeriod(defN);
+}
+
 // ── Wire up CDM sub-tabs and close handlers (after DOM ready) ─────────────────
 document.addEventListener('DOMContentLoaded', () => {
     const overlay = document.getElementById('companyDetailModal');
@@ -2039,17 +2286,20 @@ document.addEventListener('DOMContentLoaded', () => {
         document.querySelectorAll('.cdm-section').forEach(s => s.classList.remove('active'));
         document.getElementById('cdm-' + tab).classList.add('active');
 
-        // Lazy-render tab content using cached data
+        // Lazy-render tab content
         const symbol = document.getElementById('cdmSymbol').textContent;
         const cached = _cdmCache[symbol];
-        if (!cached) return;
 
         const sectionEl = document.getElementById('cdm-' + tab);
         if (sectionEl.innerHTML.trim() === '') {
-            if (tab === 'financials') _renderCdmFinancials(symbol, cached);
-            else if (tab === 'holdings') _renderCdmHoldings(symbol, cached);
-            else if (tab === 'dividends') _renderCdmDividends(symbol, cached);
-            else if (tab === 'filings') _renderCdmFilings(symbol, cached);
+            if (tab === 'price') {
+                _loadCdmPrice(symbol);
+            } else if (cached) {
+                if (tab === 'financials') _renderCdmFinancials(symbol, cached);
+                else if (tab === 'holdings') _renderCdmHoldings(symbol, cached);
+                else if (tab === 'dividends') _renderCdmDividends(symbol, cached);
+                else if (tab === 'filings') _renderCdmFilings(symbol, cached);
+            }
         }
     });
 });

@@ -1395,7 +1395,8 @@ def parse_outcome_xbrl(url: str) -> Optional[dict]:
     if not url:
         return None
     lower = url.lower()
-    if '/xbrl/outcome_' not in lower:
+    # Match standard OUTCOME_ prefix OR BM_*_OUTCOME_WebXMLFile_* format (same schema)
+    if '/xbrl/outcome_' not in lower and '_outcome_webxmlfile_' not in lower:
         return None
     if not lower.endswith('.xml'):
         return None
@@ -1416,7 +1417,7 @@ def parse_outcome_xbrl(url: str) -> Optional[dict]:
         event_key = f'{prefix}EventOfBoardMeeting'
         event = fields.get(event_key, '').lower()
         if 'dividend' in event:
-            result['dividend_announced'] = 1
+            result['dividend_announced'] = 1  # presence flag; updated to actual rate below if found
             # Determine interim vs final
             div_type = ''
             for t in ('Interim', 'Final', 'Special'):
@@ -1429,6 +1430,10 @@ def parse_outcome_xbrl(url: str) -> Optional[dict]:
             label = f'{div_type} Dividend' if div_type else 'Dividend'
             if div_rate:
                 label += f' @Rs{div_rate}'
+                try:
+                    result['dividend_announced'] = float(div_rate)
+                except (ValueError, TypeError):
+                    pass  # keep 1 as fallback flag
             actions.append(label)
         elif 'bonus' in event:
             ratio = fields.get('BonusRatio', fields.get('RatioOfBonusShares', ''))

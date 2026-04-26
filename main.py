@@ -137,6 +137,7 @@ from database.models_sqlserver import (
     FinancialResultsModel,
     ShareholdingHistoryModel,
     UpcomingEventsModel,
+    CorporateActionsModel,
 )
 from sync_engine.file_sync import FileSyncEngine, FileSyncStats
 from sync_engine.file_archive import FileArchiveManager
@@ -460,6 +461,19 @@ class StockAnalyzerApp:
                         rec["_exchange"] = exchange
                         rec["_source_file"] = source_filename
                     all_records.extend(records)
+
+                    # If this is a corporate action feed, also parse structured CA data inline
+                    # so the corporate_actions table is updated immediately (no separate nightly job).
+                    _ca_fname = file_path.name.lower()
+                    if _ca_fname.startswith('corporate_action') or _ca_fname.startswith('corpactionfeed'):
+                        try:
+                            from parsers.corporate_action_parser import parse_corporate_action_file
+                            _ca_rows = parse_corporate_action_file(file_path, lookup=_get_symbol_lookup())
+                            if _ca_rows:
+                                CorporateActionsModel(self.db).upsert(_ca_rows)
+                                logger.info(f"  CA inline: {len(_ca_rows)} actions upserted from {file_path.name}")
+                        except Exception as _ce:
+                            logger.warning(f"Inline CA parse failed for {file_path.name}: {_ce}")
 
                     # Track successfully parsed files — manifest and archive
                     # are updated only AFTER DB write succeeds (see Step 4 below).

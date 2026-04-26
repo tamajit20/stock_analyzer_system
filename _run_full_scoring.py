@@ -122,5 +122,6 @@ import json
 for b in buys[:20]:
     t = json.loads(b['triggers'] or '{}')
     comp = {k: round(float(v), 1) for k, v in t.items()
-            if k in ('insider', 'financial', 'fii', 'governance', 'filing', 'total') and v}
+            if k in ('insider', 'financial', 'fii', 'governance', 'filing',
+                     'price_momentum', 'total') and v}
     print(f"  {b['symbol']:15s}  score={b['signal_score']:.1f}  type={b['signal_type']:10s}  {comp}")

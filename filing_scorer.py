@@ -665,7 +665,8 @@ def _calculate_financial_health_bonus(
 
 def calculate_stock_rating(entries: list, face_value: float = None,
                            financial_data: Optional[Dict] = None,
-                           financial_history: Optional[List[Dict]] = None) -> dict:
+                           financial_history: Optional[List[Dict]] = None,
+                           eod_volume_data: Optional[List[Dict]] = None) -> dict:
     """
     Calculate an overall stock rating based on all its filings.
     
@@ -676,6 +677,10 @@ def calculate_stock_rating(entries: list, face_value: float = None,
     ``financial_history`` (last N quarters) from the financial_results
     table add a financial health bonus/penalty of up to ±15 pts so that
     the Top Stocks tab reflects actual business fundamentals.
+
+    Optional ``eod_volume_data`` (list of dicts with 'volume' key, newest
+    first) adds a volume trend bonus of up to +5 pts when the 5-day average
+    trading volume is significantly above the prior 20-day baseline.
     
     Returns dict with rating_score, breakdown components, etc.
     """
@@ -692,6 +697,7 @@ def calculate_stock_rating(entries: list, face_value: float = None,
             'diversity_bonus': 0,
             'volume_bonus': 0,
             'financial_health_bonus': 0,
+            'eod_vol_trend_bonus': 0,
             'top_scores': [],
         }
     
@@ -775,8 +781,33 @@ def calculate_stock_rating(entries: list, face_value: float = None,
         financial_data, financial_history
     )
 
+    # EOD trading volume trend bonus — sustained accumulation signal
+    # Compares 5-day avg volume vs prior 20-day baseline (newest first)
+    eod_vol_trend_bonus = 0.0
+    if eod_volume_data and len(eod_volume_data) >= 8:
+        _vols = [r.get("volume") or 0 for r in eod_volume_data if r.get("volume")]
+        _vols5   = [v for v in _vols[:5]   if v]
+        _prior   = [v for v in _vols[5:25] if v]
+        if len(_vols5) >= 3 and len(_prior) >= 5:
+            _avg5  = sum(_vols5)  / len(_vols5)
+            _avgp  = sum(_prior)  / len(_prior)
+            if _avgp > 0:
+                _tr = _avg5 / _avgp
+                _bonus_max     = RATING_FORMULA["eod_vol_trend_bonus_max"]
+                _penalty_max   = RATING_FORMULA["eod_vol_trend_penalty_max"]
+                if _tr >= 2.0:
+                    eod_vol_trend_bonus = _bonus_max           # strong sustained accumulation
+                elif _tr >= 1.5:
+                    eod_vol_trend_bonus = _bonus_max * 0.6     # moderate trend
+                elif _tr >= 1.2:
+                    eod_vol_trend_bonus = _bonus_max * 0.3     # mild trend
+                elif _tr <= 0.5:
+                    eod_vol_trend_bonus = _penalty_max         # drying-up / distribution
+
     # Final rating (capped at 100)
-    rating_score = min(round(weighted_avg + diversity_bonus + volume_bonus + financial_health_bonus, 1), 100)
+    rating_score = min(round(
+        weighted_avg + diversity_bonus + volume_bonus + financial_health_bonus + eod_vol_trend_bonus,
+        1), 100)
     
     # Rating label
     if rating_score >= 80:
@@ -815,5 +846,6 @@ def calculate_stock_rating(entries: list, face_value: float = None,
         'diversity_bonus': round(diversity_bonus, 1),
         'volume_bonus': round(volume_bonus, 1),
         'financial_health_bonus': round(financial_health_bonus, 1),
+        'eod_vol_trend_bonus': round(eod_vol_trend_bonus, 1),
         'top_scores': scored_entries[:top_n],
     }

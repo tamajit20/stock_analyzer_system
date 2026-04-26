@@ -1380,6 +1380,380 @@ class UpcomingEventsModel:
             return 0
 
 
+class EodPricesModel:
+    """End-of-day OHLCV + delivery data downloaded from NSE Bhavcopy.
+    One row per (symbol, trade_date).  90-day rolling window retained."""
+
+    def __init__(self, db: SQLServerConnection):
+        self.db = db
+        self._ensure_table()
+
+    def _ensure_table(self):
+        try:
+            self.db.execute("""
+                IF NOT EXISTS (SELECT 1 FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_NAME='eod_prices')
+                CREATE TABLE eod_prices (
+                    id               INT IDENTITY(1,1) PRIMARY KEY,
+                    symbol           NVARCHAR(20)   NOT NULL,
+                    trade_date       DATE           NOT NULL,
+                    open_price       DECIMAL(15,2),
+                    high_price       DECIMAL(15,2),
+                    low_price        DECIMAL(15,2),
+                    close_price      DECIMAL(15,2),
+                    prev_close       DECIMAL(15,2),
+                    pct_change       DECIMAL(8,4),
+                    volume           BIGINT,
+                    trades           INT,
+                    turnover_crores  DECIMAL(15,4),
+                    deliverable_qty  BIGINT,
+                    delivery_pct     DECIMAL(8,4),
+                    week52_high      DECIMAL(15,2),
+                    week52_low       DECIMAL(15,2),
+                    created_at       DATETIME2 DEFAULT SYSDATETIME(),
+                    CONSTRAINT uq_eod_symbol_date UNIQUE (symbol, trade_date)
+                )
+            """)
+            self.db.execute("""
+                IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name='idx_eod_symbol')
+                CREATE INDEX idx_eod_symbol ON eod_prices(symbol)
+            """)
+            self.db.execute("""
+                IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name='idx_eod_trade_date')
+                CREATE INDEX idx_eod_trade_date ON eod_prices(trade_date)
+            """)
+            self.db.commit()
+        except Exception as e:
+            logger.warning("EodPricesModel._ensure_table: %s", e)
+
+    def upsert(self, rows: list) -> int:
+        """Bulk upsert a list of row dicts.  Returns number of rows processed."""
+        inserted = 0
+        for r in rows:
+            try:
+                self.db.execute("""
+                    MERGE eod_prices AS t
+                    USING (VALUES (?, ?)) AS s (symbol, trade_date)
+                      ON t.symbol = s.symbol AND t.trade_date = s.trade_date
+                    WHEN MATCHED THEN UPDATE SET
+                        open_price      = ?, high_price      = ?, low_price       = ?,
+                        close_price     = ?, prev_close      = ?, pct_change      = ?,
+                        volume          = ?, trades          = ?, turnover_crores = ?,
+                        deliverable_qty = ?, delivery_pct    = ?,
+                        week52_high     = ?, week52_low      = ?
+                    WHEN NOT MATCHED THEN INSERT
+                        (symbol, trade_date, open_price, high_price, low_price,
+                         close_price, prev_close, pct_change, volume, trades,
+                         turnover_crores, deliverable_qty, delivery_pct,
+                         week52_high, week52_low)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+                """, (
+                    r['symbol'], r['trade_date'],
+                    r.get('open_price'),  r.get('high_price'),  r.get('low_price'),
+                    r.get('close_price'), r.get('prev_close'),  r.get('pct_change'),
+                    r.get('volume'),      r.get('trades'),       r.get('turnover_crores'),
+                    r.get('deliverable_qty'), r.get('delivery_pct'),
+                    r.get('week52_high'), r.get('week52_low'),
+                    # INSERT values
+                    r['symbol'], r['trade_date'],
+                    r.get('open_price'),  r.get('high_price'),  r.get('low_price'),
+                    r.get('close_price'), r.get('prev_close'),  r.get('pct_change'),
+                    r.get('volume'),      r.get('trades'),       r.get('turnover_crores'),
+                    r.get('deliverable_qty'), r.get('delivery_pct'),
+                    r.get('week52_high'), r.get('week52_low'),
+                ))
+                inserted += 1
+            except Exception as e:
+                logger.debug("EodPricesModel.upsert row failed (%s %s): %s",
+                             r.get('symbol'), r.get('trade_date'), e)
+        if inserted:
+            self.db.commit()
+        return inserted
+
+    def get_recent(self, symbol: str, days: int = 60) -> List[Dict]:
+        """Return up to `days` trading days of EOD data for `symbol`, newest first."""
+        try:
+            return self.db.fetch_all("""
+                SELECT TOP (?) symbol, trade_date, open_price, high_price, low_price,
+                       close_price, prev_close, pct_change, volume, trades,
+                       turnover_crores, deliverable_qty, delivery_pct,
+                       week52_high, week52_low
+                FROM eod_prices
+                WHERE symbol = ?
+                ORDER BY trade_date DESC
+            """, (days, symbol)) or []
+        except Exception as e:
+            logger.warning("EodPricesModel.get_recent failed for %s: %s", symbol, e)
+            return []
+
+    def latest_date(self) -> Optional[str]:
+        """Return the most recent trade_date as a string (YYYY-MM-DD), or None."""
+        try:
+            row = self.db.fetch_one("SELECT MAX(trade_date) AS d FROM eod_prices")
+            return str(row['d']) if row and row.get('d') else None
+        except Exception:
+            return None
+
+    def cleanup_old(self, days: int = 90) -> int:
+        """Delete rows older than `days` trading days. Returns rows deleted."""
+        try:
+            cur = self.db.execute(
+                "DELETE FROM eod_prices WHERE trade_date < DATEADD(DAY, ?, CAST(SYSDATETIME() AS DATE))",
+                (-days,)
+            )
+            self.db.commit()
+            return cur.rowcount if cur else 0
+        except Exception as e:
+            logger.error("EodPricesModel.cleanup_old failed: %s", e)
+            self.db.rollback()
+            return 0
+
+
+class EodPricesHistoryModel:
+    """Historical EOD prices — same schema as eod_prices but for data older than 5 years.
+    Rows are moved here by the nightly archival job."""
+
+    def __init__(self, db: SQLServerConnection):
+        self.db = db
+        self._ensure_table()
+
+    def _ensure_table(self):
+        try:
+            self.db.execute("""
+                IF NOT EXISTS (SELECT 1 FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_NAME='eod_prices_history')
+                CREATE TABLE eod_prices_history (
+                    id               INT IDENTITY(1,1) PRIMARY KEY,
+                    symbol           NVARCHAR(20)   NOT NULL,
+                    trade_date       DATE           NOT NULL,
+                    open_price       DECIMAL(15,2),
+                    high_price       DECIMAL(15,2),
+                    low_price        DECIMAL(15,2),
+                    close_price      DECIMAL(15,2),
+                    prev_close       DECIMAL(15,2),
+                    pct_change       DECIMAL(8,4),
+                    volume           BIGINT,
+                    trades           INT,
+                    turnover_crores  DECIMAL(15,4),
+                    deliverable_qty  BIGINT,
+                    delivery_pct     DECIMAL(8,4),
+                    week52_high      DECIMAL(15,2),
+                    week52_low       DECIMAL(15,2),
+                    created_at       DATETIME2 DEFAULT SYSDATETIME(),
+                    archived_at      DATETIME2 DEFAULT SYSDATETIME(),
+                    CONSTRAINT uq_eod_hist_symbol_date UNIQUE (symbol, trade_date)
+                )
+            """)
+            self.db.execute("""
+                IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name='idx_eod_hist_symbol')
+                CREATE INDEX idx_eod_hist_symbol ON eod_prices_history(symbol)
+            """)
+            self.db.execute("""
+                IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name='idx_eod_hist_trade_date')
+                CREATE INDEX idx_eod_hist_trade_date ON eod_prices_history(trade_date)
+            """)
+            self.db.commit()
+        except Exception as e:
+            logger.warning("EodPricesHistoryModel._ensure_table: %s", e)
+
+    def archive_old_records(self, years: int = 5) -> int:
+        """Move records older than `years` years from eod_prices into eod_prices_history.
+        Uses a MERGE so duplicates are silently skipped. Returns rows archived."""
+        cutoff_sql = "DATEADD(YEAR, ?, CAST(SYSDATETIME() AS DATE))"
+        try:
+            # 1. INSERT into history (skip if already exists)
+            merge_sql = f"""
+                MERGE eod_prices_history AS t
+                USING (
+                    SELECT symbol, trade_date, open_price, high_price, low_price,
+                           close_price, prev_close, pct_change, volume, trades,
+                           turnover_crores, deliverable_qty, delivery_pct,
+                           week52_high, week52_low, created_at
+                    FROM eod_prices
+                    WHERE trade_date < {cutoff_sql}
+                ) AS s ON t.symbol = s.symbol AND t.trade_date = s.trade_date
+                WHEN NOT MATCHED THEN INSERT
+                    (symbol, trade_date, open_price, high_price, low_price,
+                     close_price, prev_close, pct_change, volume, trades,
+                     turnover_crores, deliverable_qty, delivery_pct,
+                     week52_high, week52_low, created_at, archived_at)
+                VALUES (s.symbol, s.trade_date, s.open_price, s.high_price, s.low_price,
+                        s.close_price, s.prev_close, s.pct_change, s.volume, s.trades,
+                        s.turnover_crores, s.deliverable_qty, s.delivery_pct,
+                        s.week52_high, s.week52_low, s.created_at, SYSDATETIME());
+            """
+            self.db.execute(merge_sql, (-years,))
+            self.db.commit()
+
+            # 2. DELETE from eod_prices
+            del_cur = self.db.execute(
+                f"DELETE FROM eod_prices WHERE trade_date < {cutoff_sql}",
+                (-years,)
+            )
+            self.db.commit()
+            archived = del_cur.rowcount if del_cur else 0
+            if archived:
+                logger.info("Archived %d EOD rows older than %d years to eod_prices_history", archived, years)
+            return archived
+        except Exception as e:
+            logger.error("EodPricesHistoryModel.archive_old_records failed: %s", e)
+            self.db.rollback()
+            return 0
+
+    def get_recent(self, symbol: str, days: int = 252) -> List[Dict]:
+        """Return historical EOD rows for a symbol (newest first)."""
+        try:
+            return self.db.fetch_all("""
+                SELECT TOP (?) symbol, trade_date, open_price, high_price, low_price,
+                       close_price, prev_close, pct_change, volume, trades,
+                       turnover_crores, deliverable_qty, delivery_pct,
+                       week52_high, week52_low
+                FROM eod_prices_history
+                WHERE symbol = ?
+                ORDER BY trade_date DESC
+            """, (days, symbol)) or []
+        except Exception as e:
+            logger.warning("EodPricesHistoryModel.get_recent failed for %s: %s", symbol, e)
+            return []
+
+
+class CorporateActionsModel:
+    """Corporate actions parsed from NSE/BSE RSS feeds.
+    Tracks splits, bonuses, dividends, buybacks, rights issues, etc.
+    One row per (symbol, ex_date, action_type, exchange) — idempotent upsert."""
+
+    # Canonical action type constants
+    SPLIT   = 'SPLIT'
+    BONUS   = 'BONUS'
+    DIVIDEND = 'DIVIDEND'
+    BUYBACK  = 'BUYBACK'
+    RIGHTS   = 'RIGHTS'
+    OTHER    = 'OTHER'
+
+    def __init__(self, db: SQLServerConnection):
+        self.db = db
+        self._ensure_table()
+
+    def _ensure_table(self):
+        try:
+            self.db.execute("""
+                IF NOT EXISTS (SELECT 1 FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_NAME='corporate_actions')
+                CREATE TABLE corporate_actions (
+                    id               INT IDENTITY(1,1) PRIMARY KEY,
+                    symbol           NVARCHAR(20)  NOT NULL,
+                    exchange         NVARCHAR(5)   NOT NULL,
+                    ex_date          DATE          NOT NULL,
+                    record_date      DATE,
+                    action_type      NVARCHAR(30)  NOT NULL,
+                    purpose_raw      NVARCHAR(500),
+                    -- Split specific
+                    from_face_value  DECIMAL(10,2),
+                    to_face_value    DECIMAL(10,2),
+                    split_ratio      DECIMAL(10,4),
+                    -- Bonus specific
+                    bonus_ratio      NVARCHAR(20),
+                    -- Dividend specific
+                    dividend_amount  DECIMAL(10,2),
+                    -- Source tracking
+                    source_file      NVARCHAR(500),
+                    parsed_at        DATETIME2 DEFAULT SYSDATETIME(),
+                    created_at       DATETIME2 DEFAULT SYSDATETIME(),
+                    CONSTRAINT uq_corp_action UNIQUE (symbol, ex_date, action_type, exchange)
+                )
+            """)
+            self.db.execute("""
+                IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name='idx_corp_action_symbol')
+                CREATE INDEX idx_corp_action_symbol ON corporate_actions(symbol)
+            """)
+            self.db.execute("""
+                IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name='idx_corp_action_ex_date')
+                CREATE INDEX idx_corp_action_ex_date ON corporate_actions(ex_date)
+            """)
+            self.db.execute("""
+                IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name='idx_corp_action_type')
+                CREATE INDEX idx_corp_action_type ON corporate_actions(action_type)
+            """)
+            self.db.commit()
+        except Exception as e:
+            logger.warning("CorporateActionsModel._ensure_table: %s", e)
+
+    def upsert(self, rows: list) -> int:
+        """Bulk upsert corporate action rows. Returns number of rows processed."""
+        inserted = 0
+        for r in rows:
+            try:
+                self.db.execute("""
+                    MERGE corporate_actions AS t
+                    USING (VALUES (?, ?, ?, ?)) AS s (symbol, ex_date, action_type, exchange)
+                      ON t.symbol = s.symbol AND t.ex_date = s.ex_date
+                         AND t.action_type = s.action_type AND t.exchange = s.exchange
+                    WHEN MATCHED THEN UPDATE SET
+                        record_date     = ?,
+                        purpose_raw     = ?,
+                        from_face_value = ?,
+                        to_face_value   = ?,
+                        split_ratio     = ?,
+                        bonus_ratio     = ?,
+                        dividend_amount = ?,
+                        source_file     = ?,
+                        parsed_at       = SYSDATETIME()
+                    WHEN NOT MATCHED THEN INSERT
+                        (symbol, exchange, ex_date, record_date, action_type, purpose_raw,
+                         from_face_value, to_face_value, split_ratio,
+                         bonus_ratio, dividend_amount, source_file)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+                """, (
+                    r['symbol'], r['ex_date'], r['action_type'], r['exchange'],
+                    # UPDATE values
+                    r.get('record_date'), r.get('purpose_raw'),
+                    r.get('from_face_value'), r.get('to_face_value'), r.get('split_ratio'),
+                    r.get('bonus_ratio'), r.get('dividend_amount'), r.get('source_file'),
+                    # INSERT values
+                    r['symbol'], r['exchange'], r['ex_date'], r.get('record_date'),
+                    r['action_type'], r.get('purpose_raw'),
+                    r.get('from_face_value'), r.get('to_face_value'), r.get('split_ratio'),
+                    r.get('bonus_ratio'), r.get('dividend_amount'), r.get('source_file'),
+                ))
+                inserted += 1
+            except Exception as e:
+                logger.debug("CorporateActionsModel.upsert row failed (%s %s %s): %s",
+                             r.get('symbol'), r.get('ex_date'), r.get('action_type'), e)
+        if inserted:
+            self.db.commit()
+        return inserted
+
+    def get_splits_for_symbol(self, symbol: str) -> List[Dict]:
+        """Return all split events for a symbol ordered by ex_date desc."""
+        try:
+            return self.db.fetch_all("""
+                SELECT symbol, exchange, ex_date, record_date, action_type,
+                       from_face_value, to_face_value, split_ratio, purpose_raw
+                FROM corporate_actions
+                WHERE symbol = ? AND action_type = 'SPLIT'
+                ORDER BY ex_date DESC
+            """, (symbol,)) or []
+        except Exception as e:
+            logger.warning("CorporateActionsModel.get_splits_for_symbol failed: %s", e)
+            return []
+
+    def get_recent(self, days: int = 30, action_type: str = None) -> List[Dict]:
+        """Get corporate actions from last N days, optionally filtered by type."""
+        try:
+            if action_type:
+                return self.db.fetch_all("""
+                    SELECT * FROM corporate_actions
+                    WHERE ex_date >= DATEADD(DAY, ?, CAST(SYSDATETIME() AS DATE))
+                      AND action_type = ?
+                    ORDER BY ex_date DESC
+                """, (-days, action_type)) or []
+            return self.db.fetch_all("""
+                SELECT * FROM corporate_actions
+                WHERE ex_date >= DATEADD(DAY, ?, CAST(SYSDATETIME() AS DATE))
+                ORDER BY ex_date DESC
+            """, (-days,)) or []
+        except Exception as e:
+            logger.warning("CorporateActionsModel.get_recent failed: %s", e)
+            return []
+
+
 class DatabaseInitializer:
     """Database initialization and setup"""
 
@@ -1412,6 +1786,12 @@ class DatabaseInitializer:
             shp_model._ensure_table()
             evt_model = UpcomingEventsModel(self.db)
             evt_model._ensure_table()
+            eod_model = EodPricesModel(self.db)
+            eod_model._ensure_table()
+            eod_hist_model = EodPricesHistoryModel(self.db)
+            eod_hist_model._ensure_table()
+            corp_model = CorporateActionsModel(self.db)
+            corp_model._ensure_table()
 
             logger.info(f"Database initialized successfully with {table_count} tables")
             return True

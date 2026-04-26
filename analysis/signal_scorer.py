@@ -17,6 +17,7 @@ from database.models import (
     SnapshotModel,
     ArchiveModel,
     FinancialResultsModel,
+    EodPricesModel,
 )
 from config import (
     SCORING_WEIGHTS,
@@ -26,6 +27,7 @@ from config import (
     FII_SCORING,
     SHAREHOLDING_SCORING,
     GOVERNANCE_SCORING,
+    PRICE_MOMENTUM_SCORING,
     TIMELINE_WEIGHTS,
     TIMELINE_THRESHOLDS,
     SIGNAL_SCORER_PARAMS,
@@ -46,6 +48,7 @@ class SignalScorer:
         self.archive_model = ArchiveModel(db)
         self.company_model = CompanyModel(db)
         self.fin_results_model = FinancialResultsModel(db)
+        self.eod_model = EodPricesModel(db)
 
     def calculate_total_score(self, symbol: str) -> Tuple[float, Dict]:
         """
@@ -95,6 +98,7 @@ class SignalScorer:
                 "shareholding": lambda snaps: self._calculate_shareholding_score(symbol),
                 "governance": lambda snaps: self._calculate_governance_score(snaps, symbol),
                 "filing": self._calculate_filing_score,
+                "price_momentum": lambda snaps: self._calculate_price_score(symbol),
             }
             scores = {}
             errors = []  # track component failures/warnings for dashboard
@@ -824,6 +828,122 @@ class SignalScorer:
             logger.warning(f"Error applying timeline weighting: {e}")
             return base_score
 
+    def _calculate_price_score(self, symbol: str) -> float:
+        """
+        Calculate price-momentum score from NSE EOD data (raw 0-50).
+        Returns 0 gracefully when fewer than 5 days of EOD history exist.
+
+        Signals (max raw = 55):
+          52W high proximity  → up to +12  (breakout zone confirmation)
+          5-day price return  → up to +12  (momentum) / down to -10
+          20-DMA comparison   → up to  +8  (trend filter)
+          Volume surge        → up to +10  (single-day accumulation signal)
+          Delivery %          → up to  +8  (genuine buying vs intraday noise)
+          Volume trend        → up to  +5  (sustained multi-day accumulation)
+          52W low proximity   →       -10  (under pressure)
+        """
+        try:
+            rows = self.eod_model.get_recent(symbol, days=60)
+            if len(rows) < 5:
+                return 0
+
+            latest = rows[0]
+            close = latest.get("close_price") or 0
+            if not close:
+                return 0
+
+            score = 0.0
+            pm = PRICE_MOMENTUM_SCORING
+
+            # ── 52-week high/low proximity ────────────────────────────────────
+            w52h = latest.get("week52_high")
+            w52l = latest.get("week52_low")
+            if w52h and w52h > 0:
+                pct_from_high = (w52h - close) / w52h * 100
+                if pct_from_high <= 3:
+                    score += pm["near_52w_high_3pct"]
+                elif pct_from_high <= 10:
+                    score += pm["near_52w_high_10pct"]
+                elif pct_from_high <= 20:
+                    score += pm["near_52w_high_20pct"]
+            if w52l and w52l > 0:
+                pct_from_low = (close - w52l) / w52l * 100
+                if pct_from_low <= 5:
+                    score += pm["near_52w_low_5pct"]
+
+            # ── 5-day price return ────────────────────────────────────────────
+            close_5d = rows[4].get("close_price") or 0
+            if close_5d > 0:
+                ret_5d = (close - close_5d) / close_5d * 100
+                if ret_5d >= 8:
+                    score += pm["return_5d_above_8pct"]
+                elif ret_5d >= 4:
+                    score += pm["return_5d_4_8pct"]
+                elif ret_5d >= 2:
+                    score += pm["return_5d_2_4pct"]
+                elif ret_5d <= -8:
+                    score += pm["return_5d_below_neg8"]
+                elif ret_5d <= -4:
+                    score += pm["return_5d_neg4_neg8"]
+
+            # ── 20-day moving average comparison ─────────────────────────────
+            closes_20d = [float(r["close_price"]) for r in rows[:20] if r.get("close_price")]
+            if len(closes_20d) >= 10:
+                dma20 = sum(closes_20d) / len(closes_20d)
+                close_f = float(close)
+                if close_f > dma20 * 1.02:
+                    score += pm["above_20dma_2pct"]
+                elif close_f > dma20:
+                    score += pm["above_20dma"]
+                elif close_f < dma20 * 0.95:
+                    score += pm["below_20dma_5pct"]
+
+            # ── Volume surge (today vs prior 20-day avg) ──────────────────────
+            today_vol = latest.get("volume") or 0
+            prior_vols = [r["volume"] for r in rows[1:21] if r.get("volume")]
+            vol_ratio = 1.0
+            if prior_vols and today_vol:
+                avg_vol = sum(prior_vols) / len(prior_vols)
+                if avg_vol > 0:
+                    vol_ratio = today_vol / avg_vol
+                    if vol_ratio >= 2.5:
+                        score += pm["vol_surge_2_5x"]
+                    elif vol_ratio >= 2.0:
+                        score += pm["vol_surge_2x"]
+                    elif vol_ratio >= 1.5:
+                        score += pm["vol_surge_1_5x"]
+
+            # ── Delivery % (genuine buying signal) ───────────────────────────
+            deliv_pct = latest.get("delivery_pct")
+            if deliv_pct is not None:
+                if deliv_pct >= 65 and vol_ratio >= 1.5:
+                    score += pm["high_delivery_on_surge"]
+                elif deliv_pct >= 50:
+                    score += pm["high_delivery"]
+
+            # ── Sustained volume trend (5-day avg vs prior 20-day baseline) ──
+            # Confirms persistent accumulation rather than a one-day spike.
+            # Uses rows 0-4 (recent 5d) vs rows 5-24 (prior baseline) so
+            # there is no overlap with the single-day vol_ratio above.
+            vols_5d    = [r.get("volume") or 0 for r in rows[:5]   if r.get("volume")]
+            vols_prior = [r.get("volume") or 0 for r in rows[5:25] if r.get("volume")]
+            if len(vols_5d) >= 3 and len(vols_prior) >= 5:
+                avg_5d    = sum(vols_5d)    / len(vols_5d)
+                avg_prior = sum(vols_prior) / len(vols_prior)
+                if avg_prior > 0:
+                    trend_ratio = avg_5d / avg_prior
+                    if trend_ratio >= 2.0:
+                        score += pm["vol_trend_2x"]
+                    elif trend_ratio >= 1.5:
+                        score += pm["vol_trend_1_5x"]
+
+            return max(-15.0, score)
+
+        except Exception as e:
+            logger.debug("Price momentum score failed for %s: %s", symbol, e)
+            return 0
+
+
     # ========================================================================
     # HISTORICAL ADJUSTMENT (archive_daily + archive_weekly)
     # ========================================================================
@@ -1056,7 +1176,8 @@ class SignalScorer:
             snapshots = self.snapshot_model.get_recent(symbol, hours=48)
             if not snapshots:
                 empty = {k: "No recent data available" for k in
-                         ("insider", "financial", "fii", "governance", "filing", "historical")}
+                         ("insider", "financial", "fii", "governance", "filing",
+                          "historical", "price_momentum")}
                 empty["insider_trades"] = []
                 return empty
 
@@ -1296,6 +1417,51 @@ class SignalScorer:
                 reasons["filing"] = "No significant filings scored in recent data"
                 reasons["order_wins"] = []
 
+            # ── Price Momentum ───────────────────────────────────────────────
+            try:
+                eod_rows = self.eod_model.get_recent(symbol, days=60)
+                if eod_rows and len(eod_rows) >= 5:
+                    latest_eod = eod_rows[0]
+                    close = float(latest_eod.get("close_price") or 0)
+                    close_5d = float(eod_rows[4].get("close_price") or 1)
+                    ret_5d = (close - close_5d) / close_5d * 100 if close_5d else 0
+                    closes_20 = [float(r["close_price"]) for r in eod_rows[:20] if r.get("close_price")]
+                    dma20 = sum(closes_20) / len(closes_20) if len(closes_20) >= 10 else None
+                    vols = [r.get("volume") or 0 for r in eod_rows]
+                    avg_vol = sum(vols[1:21]) / len(vols[1:21]) if vols[1:21] else 0
+                    vol_ratio = float(vols[0]) / avg_vol if avg_vol > 0 and vols[0] else 1.0
+                    # Sustained volume trend: 5-day avg vs prior baseline
+                    vols_5d    = [v for v in vols[:5]   if v]
+                    vols_prior = [v for v in vols[5:25] if v]
+                    trend_ratio = 0.0
+                    if len(vols_5d) >= 3 and len(vols_prior) >= 5:
+                        avg_5d_trend  = sum(vols_5d) / len(vols_5d)
+                        avg_prior_vol = sum(vols_prior) / len(vols_prior)
+                        trend_ratio = avg_5d_trend / avg_prior_vol if avg_prior_vol > 0 else 0.0
+                    deliv_pct = latest_eod.get("delivery_pct")
+                    trade_date = str(latest_eod.get("trade_date") or "")[:10]
+                    pm_parts = [f"Last EOD: {trade_date} | Close ₹{close:.1f}"]
+                    if ret_5d >= 2:
+                        pm_parts.append(f"5d return: +{ret_5d:.1f}%")
+                    elif ret_5d <= -2:
+                        pm_parts.append(f"5d return: {ret_5d:.1f}%")
+                    if dma20:
+                        diff = (close - dma20) / dma20 * 100
+                        pm_parts.append(f"vs 20DMA: {diff:+.1f}%")
+                    if vol_ratio >= 1.5:
+                        pm_parts.append(f"Volume surge {vol_ratio:.1f}x avg (today)")
+                    if trend_ratio >= 1.5:
+                        pm_parts.append(f"Vol trend {trend_ratio:.1f}x (5d avg vs prior)")
+                    if deliv_pct is not None:
+                        deliv_val = float(deliv_pct)
+                        deliv_hint = " (long-term buying)" if deliv_val >= 50 else " (mostly intraday)"
+                        pm_parts.append(f"Delivery {deliv_val:.1f}%{deliv_hint}")
+                    reasons["price_momentum"] = "; ".join(pm_parts)
+                else:
+                    reasons["price_momentum"] = "No EOD price data available yet"
+            except Exception:
+                reasons["price_momentum"] = "Price data unavailable"
+
             # ── Historical ───────────────────────────────────────────────────
             historical = breakdown.get("historical", {})
             days = historical.get("archive_days_available", 0)
@@ -1331,7 +1497,8 @@ class SignalScorer:
 
         except Exception as e:
             logger.warning(f"generate_reasons failed for {symbol}: {e}")
-            for k in ("insider", "financial", "fii", "governance", "filing", "historical"):
+            for k in ("insider", "financial", "fii", "governance", "filing",
+                      "historical", "price_momentum"):
                 reasons.setdefault(k, "Error generating explanation")
             reasons.setdefault("insider_trades", [])
             reasons.setdefault("order_wins", [])

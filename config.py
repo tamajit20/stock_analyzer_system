@@ -355,23 +355,25 @@ SIGNAL_THRESHOLDS = {
 }
 
 SCORING_WEIGHTS = {
-    "insider": 25,        # Insider trading activity weight (strongest short-term predictor)
-    "financial": 25,      # Financial results weight
-    "fii": 15,            # FII/Foreign investor activity weight (confirmatory)
-    "shareholding": 10,   # Shareholding pattern change (promoter + DII trend)
-    "governance": 15,     # Governance/BRSR score weight (slow-moving)
-    "filing": 15,         # Filing classification score weight (event-driven)
+    "insider": 25,          # Insider trading activity weight (strongest short-term predictor)
+    "financial": 25,        # Financial results weight
+    "fii": 15,              # FII/Foreign investor activity weight (confirmatory)
+    "shareholding": 10,     # Shareholding pattern change (promoter + DII trend)
+    "governance": 15,       # Governance/BRSR score weight (slow-moving)
+    "filing": 15,           # Filing classification score weight (event-driven)
+    "price_momentum": 15,   # EOD price momentum (volume surge, 52W high, delivery %)
 }
 
 # Theoretical max raw score each component can achieve.
 # Used to normalize raw scores to 0-100 before applying weights.
 COMPONENT_MAX_RAW = {
-    "insider": 70,        # multiple_buys(15) + different_designations(25) + ceo_bonus(10) + value_above_500cr(35) → 70 (best realistic path)
-    "financial": 100,     # growth(30) + quality(30) + magnitude(13) + margins(20) + fcf(10) = ~103 — set high so only exceptional companies approach 100
-    "fii": 40,            # change(20) + reentry(10) + absolute(6) = 36 realistic max
-    "shareholding": 35,   # promoter_change(20) + promoter_level(5) + dii_change(8) = 33 realistic max
-    "governance": 42,     # brsr(12) + gov(10) + dividend(12) + corp_action(5) + rpt(0) = 39 realistic max
-    "filing": 100,        # filing_scorer already outputs 0-100, no rescaling needed
+    "insider": 70,          # multiple_buys(15) + different_designations(25) + ceo_bonus(10) + value_above_500cr(35) → 70 (best realistic path)
+    "financial": 100,       # growth(30) + quality(30) + magnitude(13) + margins(20) + fcf(10) = ~103 — set high so only exceptional companies approach 100
+    "fii": 40,              # change(20) + reentry(10) + absolute(6) = 36 realistic max
+    "shareholding": 35,     # promoter_change(20) + promoter_level(5) + dii_change(8) = 33 realistic max
+    "governance": 42,       # brsr(12) + gov(10) + dividend(12) + corp_action(5) + rpt(0) = 39 realistic max
+    "filing": 100,          # filing_scorer already outputs 0-100, no rescaling needed
+    "price_momentum": 55,   # 52W_high(12) + 5d_return(12) + 20DMA(8) + vol_surge(10) + delivery(8) + vol_trend(5) = 55 realistic max
 }
 
 # Insider scoring details
@@ -517,6 +519,43 @@ GOVERNANCE_SCORING = {
     "dividend_pct_50_to_200": 5,      # 50–200% of FV — decent
     "dividend_pct_below_50": 0,       # < 50% of FV — token, not a buy signal (was 2)
     "no_dividend": 0,
+}
+
+# Price momentum scoring (from NSE EOD Bhavcopy)
+# Raw score max = 55 (normalised by COMPONENT_MAX_RAW["price_momentum"] = 55)
+PRICE_MOMENTUM_SCORING = {
+    # 52-week high proximity (breakout confirmation)
+    "near_52w_high_3pct":  12,   # within 3% of 52W high — breakout zone
+    "near_52w_high_10pct":  7,   # within 10% of 52W high — approaching
+    "near_52w_high_20pct":  3,   # within 20% — moderate strength
+    "near_52w_low_5pct":  -10,   # within 5% of 52W low — under pressure
+
+    # 5-day price return
+    "return_5d_above_8pct":  12,
+    "return_5d_4_8pct":       8,
+    "return_5d_2_4pct":       5,
+    "return_5d_below_neg8":  -10,
+    "return_5d_neg4_neg8":    -5,
+
+    # Price vs 20-day moving average
+    "above_20dma_2pct":   8,    # > 2% above 20-DMA — confirmed uptrend
+    "above_20dma":        4,    # just above 20-DMA
+    "below_20dma_5pct":  -3,    # > 5% below 20-DMA — weak trend
+
+    # Volume surge (today vs 20-day avg)
+    "vol_surge_2_5x":  10,      # 2.5× avg — strong accumulation signal
+    "vol_surge_2x":     7,      # 2.0× avg — meaningful
+    "vol_surge_1_5x":   4,      # 1.5× avg — moderate
+
+    # Delivery % (genuine buying vs intraday speculation)
+    # Applied only when volume is also above average (vol_ratio >= 1.5)
+    "high_delivery_on_surge":  8,   # delivery >= 65% + vol surge >= 1.5×
+    "high_delivery":           4,   # delivery >= 50% (any volume)
+
+    # Sustained volume trend (5-day avg vs prior 20-day baseline)
+    # Confirms that high volume is persistent, not just a single-day anomaly
+    "vol_trend_2x":   5,    # 5d avg >= 2x prior baseline — strong sustained accumulation
+    "vol_trend_1_5x": 3,    # 5d avg >= 1.5x prior baseline — moderate sustained trend
 }
 
 # Cross-timeline correlation weights
@@ -740,6 +779,10 @@ RATING_FORMULA = {
     # Capped at ±15 so it influences but doesn't dominate filing-based score
     "financial_health_bonus_max": 25,    # raised: liquidity + coverage + FCF add headroom
     "financial_health_penalty_max": -10,
+    # EOD trading volume trend bonus (sourced from eod_prices table)
+    # 5-day avg vs prior 20-day baseline — sustained accumulation signal
+    "eod_vol_trend_bonus_max": 5,        # max bonus for rising volume trend
+    "eod_vol_trend_penalty_max": -3,     # max penalty for drying-up volume
 }
 
 # ============================================================================

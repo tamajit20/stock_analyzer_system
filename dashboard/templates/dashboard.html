@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Stock Analyzer - Dashboard</title>
     <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='6' fill='%231e40af'/><polyline points='4,24 10,14 16,18 22,8 28,12' fill='none' stroke='white' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'/></svg>">
-    <link rel="stylesheet" href="{{ url_for('static',filename='style.css') }}?v=18">
+    <link rel="stylesheet" href="{{ url_for('static',filename='style.css') }}?v=19">
 </head>
 <body>
     <!-- Toast Notification Container -->
@@ -33,12 +33,27 @@
                             <label class="notif-pref-row"><input type="checkbox" class="notif-pref-cb" data-pref="event_proximity" checked> &#x23F0; Proximity (last 3h)</label>
                         </div>
                         <div class="notif-prefs-group">
-                            <div class="notif-prefs-group-title">&#x26A1; Signal Alerts</div>
+                            <div class="notif-prefs-group-title">&#x26A1; Signals</div>
                             <label class="notif-pref-row pref-strong-buy"><input type="checkbox" class="notif-pref-cb" data-pref="signal_strong_buy" checked> &#x1F7E2; Strong Buy</label>
                             <label class="notif-pref-row pref-buy"><input type="checkbox" class="notif-pref-cb" data-pref="signal_buy" checked> &#x1F7E6; Buy</label>
                             <label class="notif-pref-row pref-hold"><input type="checkbox" class="notif-pref-cb" data-pref="signal_hold" checked> &#x1F7E1; Hold</label>
                             <label class="notif-pref-row pref-watch"><input type="checkbox" class="notif-pref-cb" data-pref="signal_watch" checked> &#x26AA; Watch</label>
                             <label class="notif-pref-row pref-sell"><input type="checkbox" class="notif-pref-cb" data-pref="signal_sell" checked> &#x1F534; Sell / Exit</label>
+                        </div>
+                        <div class="notif-prefs-group">
+                            <div class="notif-prefs-group-title">&#x1F4CA; Scores</div>
+                            <label class="notif-pref-row"><input type="checkbox" class="notif-pref-cb" data-pref="score_90plus" checked> Score &#x2265; 90</label>
+                            <label class="notif-pref-row"><input type="checkbox" class="notif-pref-cb" data-pref="score_80plus" checked> Score 80&#x2013;89</label>
+                            <label class="notif-pref-row"><input type="checkbox" class="notif-pref-cb" data-pref="score_70plus" checked> Score 70&#x2013;79</label>
+                            <label class="notif-pref-row"><input type="checkbox" class="notif-pref-cb" data-pref="score_60plus"> Score 60&#x2013;69</label>
+                            <label class="notif-pref-row"><input type="checkbox" class="notif-pref-cb" data-pref="score_below60"> Score &lt; 60</label>
+                        </div>
+                        <div class="notif-prefs-group">
+                            <div class="notif-prefs-group-title">&#x1F525; Trending</div>
+                            <label class="notif-pref-row"><input type="checkbox" class="notif-pref-cb" data-pref="rating_very_high" checked> &#x1F534; Very High (80+)</label>
+                            <label class="notif-pref-row"><input type="checkbox" class="notif-pref-cb" data-pref="rating_high" checked> &#x1F7E0; High (60&#x2013;79)</label>
+                            <label class="notif-pref-row"><input type="checkbox" class="notif-pref-cb" data-pref="rating_medium"> &#x1F7E1; Medium (40&#x2013;59)</label>
+                            <label class="notif-pref-row"><input type="checkbox" class="notif-pref-cb" data-pref="rating_low"> &#x26AB; Low (&lt;40)</label>
                         </div>
                     </div>
                 </div>
@@ -81,9 +96,9 @@
             <nav class="sidebar-nav">
                 <div class="nav-group">
                     <span class="nav-group-label">&#x26A1; Signals</span>
-                    <button class="tab-btn active-signals-tab" data-tab="active-signals">&#x1F4C8; Active Signals</button>
-                    <button class="tab-btn" data-tab="signal-scores">&#x1F3AF; Signal Scores</button>
-                    <button class="tab-btn" data-tab="recent-movers">&#x1F680; Recent Movers</button>
+                    <button class="tab-btn active-signals-tab" data-tab="active-signals">&#x1F4C8; Signals</button>
+                    <button class="tab-btn" data-tab="signal-scores">&#x1F3AF; Scores</button>
+                    <button class="tab-btn" data-tab="recent-movers">&#x1F525; Trending</button>
                 </div>
                 <div class="nav-group">
                     <span class="nav-group-label">&#x1F4C5; Activity</span>
@@ -610,12 +625,27 @@
                             <label class="notif-pref-row"><input type="checkbox" class="notif-pref-cb" data-pref="event_proximity" checked> &#x23F0; Proximity Alerts (last 3h)</label>
                         </div>
                         <div class="notif-prefs-group">
-                            <div class="notif-prefs-group-title">&#x26A1; Signal Alerts</div>
+                            <div class="notif-prefs-group-title">&#x26A1; Signals</div>
                             <label class="notif-pref-row pref-strong-buy"><input type="checkbox" class="notif-pref-cb" data-pref="signal_strong_buy" checked> &#x1F7E2; Strong Buy</label>
                             <label class="notif-pref-row pref-buy"><input type="checkbox" class="notif-pref-cb" data-pref="signal_buy" checked> &#x1F7E6; Buy</label>
                             <label class="notif-pref-row pref-hold"><input type="checkbox" class="notif-pref-cb" data-pref="signal_hold" checked> &#x1F7E1; Hold</label>
                             <label class="notif-pref-row pref-watch"><input type="checkbox" class="notif-pref-cb" data-pref="signal_watch" checked> &#x26AA; Watch</label>
                             <label class="notif-pref-row pref-sell"><input type="checkbox" class="notif-pref-cb" data-pref="signal_sell" checked> &#x1F534; Sell / Exit</label>
+                        </div>
+                        <div class="notif-prefs-group">
+                            <div class="notif-prefs-group-title">&#x1F4CA; Scores</div>
+                            <label class="notif-pref-row"><input type="checkbox" class="notif-pref-cb" data-pref="score_90plus" checked> Score &#x2265; 90</label>
+                            <label class="notif-pref-row"><input type="checkbox" class="notif-pref-cb" data-pref="score_80plus" checked> Score 80&#x2013;89</label>
+                            <label class="notif-pref-row"><input type="checkbox" class="notif-pref-cb" data-pref="score_70plus" checked> Score 70&#x2013;79</label>
+                            <label class="notif-pref-row"><input type="checkbox" class="notif-pref-cb" data-pref="score_60plus"> Score 60&#x2013;69</label>
+                            <label class="notif-pref-row"><input type="checkbox" class="notif-pref-cb" data-pref="score_below60"> Score &lt; 60</label>
+                        </div>
+                        <div class="notif-prefs-group">
+                            <div class="notif-prefs-group-title">&#x1F525; Trending</div>
+                            <label class="notif-pref-row"><input type="checkbox" class="notif-pref-cb" data-pref="rating_very_high" checked> &#x1F534; Very High (80+)</label>
+                            <label class="notif-pref-row"><input type="checkbox" class="notif-pref-cb" data-pref="rating_high" checked> &#x1F7E0; High (60&#x2013;79)</label>
+                            <label class="notif-pref-row"><input type="checkbox" class="notif-pref-cb" data-pref="rating_medium"> &#x1F7E1; Medium (40&#x2013;59)</label>
+                            <label class="notif-pref-row"><input type="checkbox" class="notif-pref-cb" data-pref="rating_low"> &#x26AB; Low (&lt;40)</label>
                         </div>
                     </div>
                 </div>
@@ -696,6 +726,7 @@
                 <button class="cdm-tab-btn" data-tab="holdings">Holdings &amp; Insider</button>
                 <button class="cdm-tab-btn" data-tab="dividends">Dividends</button>
                 <button class="cdm-tab-btn" data-tab="filings">Filings &amp; Links</button>
+                <button class="cdm-tab-btn" data-tab="price">Price Chart</button>
             </nav>
             <div class="cdm-body" id="cdmBody">
                 <section class="cdm-section active" id="cdm-overview"></section>
@@ -703,12 +734,13 @@
                 <section class="cdm-section" id="cdm-holdings"></section>
                 <section class="cdm-section" id="cdm-dividends"></section>
                 <section class="cdm-section" id="cdm-filings"></section>
+                <section class="cdm-section" id="cdm-price"></section>
             </div>
         </div>
     </div>
 
     <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script>
-    <script src="{{ url_for('static', filename='dashboard.js') }}?v=25"></script>
+    <script src="{{ url_for('static', filename='dashboard.js') }}?v=26"></script>
     <script src="{{ url_for('static', filename='notifications.js') }}?v=7"></script>
 </body>
 </html>
