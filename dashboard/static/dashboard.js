@@ -2119,12 +2119,29 @@ document.addEventListener('DOMContentLoaded', () => {
         if (ueRefresh) ueRefresh.addEventListener('click', () => loadUpcomingEvents());
         const ueDays = document.getElementById('upcomingEventsDays');
         if (ueDays) ueDays.addEventListener('change', () => loadUpcomingEvents());
+
+        const ueFilterType = document.getElementById('ueFilterType');
+        if (ueFilterType) ueFilterType.addEventListener('change', () => {
+            if (_lastUpcomingEventsData) renderUpcomingEvents(_lastUpcomingEventsData);
+        });
+        const ueFilterCompany = document.getElementById('ueFilterCompany');
+        if (ueFilterCompany) ueFilterCompany.addEventListener('input', () => {
+            if (_lastUpcomingEventsData) renderUpcomingEvents(_lastUpcomingEventsData);
+        });
+        const ueClearBtn = document.getElementById('ueClearFiltersBtn');
+        if (ueClearBtn) ueClearBtn.addEventListener('click', () => {
+            if (ueFilterType) ueFilterType.value = '';
+            if (ueFilterCompany) ueFilterCompany.value = '';
+            if (_lastUpcomingEventsData) renderUpcomingEvents(_lastUpcomingEventsData);
+        });
     }
 });
 
 // ============================================================================
 // UPCOMING EVENTS
 // ============================================================================
+
+let _lastUpcomingEventsData = null;
 
 async function loadUpcomingEvents() {
     const container = document.getElementById('upcomingEventsContainer');
@@ -2143,7 +2160,7 @@ async function loadUpcomingEvents() {
         const data = await resp.json();
         if (data.error) throw new Error(data.error);
         if (lastRefEl) lastRefEl.textContent = 'Updated ' + new Date().toLocaleTimeString();
-        if (badge) badge.textContent = data.total_events + ' event' + (data.total_events !== 1 ? 's' : '') + ' found';
+        _lastUpcomingEventsData = data;
         renderUpcomingEvents(data);
     } catch (e) {
         container.innerHTML = `<div class="as-empty">Error loading events: ${escapeHtml(e.message)}</div>`;
@@ -2152,11 +2169,40 @@ async function loadUpcomingEvents() {
 
 function renderUpcomingEvents(data) {
     const container = document.getElementById('upcomingEventsContainer');
+    const badge = document.getElementById('upcomingEventsTotalBadge');
+    const clearBtn = document.getElementById('ueClearFiltersBtn');
     if (!container) return;
 
-    const groups = data.groups || [];
+    const filterType    = (document.getElementById('ueFilterType')?.value || '').toLowerCase();
+    const filterCompany = (document.getElementById('ueFilterCompany')?.value || '').toLowerCase().trim();
+    const hasFilter = filterType || filterCompany;
+    if (clearBtn) clearBtn.style.display = hasFilter ? 'inline-block' : 'none';
+
+    const groups = (data.groups || []).map(group => {
+        const filtered = group.events.filter(ev => {
+            if (filterType && (ev.event_type || '').toLowerCase() !== filterType) return false;
+            if (filterCompany) {
+                const inCompany = (ev.company || '').toLowerCase().includes(filterCompany);
+                const inSymbol  = (ev.symbol  || '').toLowerCase().includes(filterCompany);
+                if (!inCompany && !inSymbol) return false;
+            }
+            return true;
+        });
+        return { ...group, events: filtered };
+    }).filter(g => g.events.length > 0);
+
+    const totalShown = groups.reduce((s, g) => s + g.events.length, 0);
+    if (badge) {
+        if (hasFilter)
+            badge.textContent = `${totalShown} of ${data.total_events} event${data.total_events !== 1 ? 's' : ''} shown`;
+        else
+            badge.textContent = data.total_events + ' event' + (data.total_events !== 1 ? 's' : '') + ' found';
+    }
+
     if (groups.length === 0) {
-        container.innerHTML = '<div class="as-empty">No upcoming corporate events found in the selected window.</div>';
+        container.innerHTML = hasFilter
+            ? '<div class="as-empty">No events match the current filters.</div>'
+            : '<div class="as-empty">No upcoming corporate events found in the selected window.</div>';
         return;
     }
 

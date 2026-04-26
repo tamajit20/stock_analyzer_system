@@ -648,13 +648,26 @@
                         <button class="tab-refresh-btn" id="upcomingEventsRefreshBtn" title="Refresh">&#8635; Refresh</button>
                     </div>
                 </div>
-                <div style="display:flex;align-items:center;gap:16px;margin-bottom:14px;flex-wrap:wrap;">
+                <div style="display:flex;align-items:center;gap:12px;margin-bottom:14px;flex-wrap:wrap;">
                     <label style="font-size:0.85em;color:#6b7280;">Show next
                         <input type="number" id="upcomingEventsDays" min="1" max="60" value="30"
                             style="width:52px;padding:3px 6px;border:1px solid #d1d5db;border-radius:4px;font-size:0.85em;margin:0 4px;text-align:center;">
                         days
                     </label>
+                    <select id="ueFilterType" style="padding:3px 8px;border:1px solid #d1d5db;border-radius:4px;font-size:0.85em;color:#374151;background:#fff;">
+                        <option value="">All Types</option>
+                        <option value="Board Meeting">Board Meeting</option>
+                        <option value="Financial Results">Financial Results</option>
+                        <option value="Dividend">Dividend</option>
+                        <option value="Dividend Ex-Date">Dividend Ex-Date</option>
+                        <option value="Investor Meet">Investor Meet</option>
+                        <option value="Corporate Action">Corporate Action</option>
+                        <option value="General Meeting">General Meeting</option>
+                    </select>
+                    <input type="text" id="ueFilterCompany" placeholder="&#x1F50D; Company / Symbol"
+                        style="padding:3px 8px;border:1px solid #d1d5db;border-radius:4px;font-size:0.85em;color:#374151;width:180px;">
                     <span id="upcomingEventsTotalBadge" style="font-size:0.82em;color:#6b7280;"></span>
+                    <button id="ueClearFiltersBtn" style="display:none;padding:3px 10px;border:1px solid #d1d5db;border-radius:4px;font-size:0.82em;color:#6b7280;background:#f9fafb;cursor:pointer;">&#x2715; Clear filters</button>
                 </div>
                 <div id="upcomingEventsContainer">
                     <div class="loading">Loading upcoming events...</div>
