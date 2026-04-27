@@ -18,9 +18,12 @@ from typing import Tuple, Dict, List, Optional
 _IST = timezone(timedelta(hours=5, minutes=30))
 def _now_ist(): return datetime.now(_IST).replace(tzinfo=None)
 
+from utils.helpers import business_days_between as _business_days_between
+
 from config import (
     FILING_RULES_CONFIG,
     SAST_VALUE_TIERS,
+    ACQUISITION_SCORES,
     BOARD_MEETING_BOOSTS,
     BOARD_MEETING_KEY_AGENDA_CAP,
     BOARD_MEETING_STANDARD_CAP,
@@ -394,6 +397,40 @@ def _analyze_insider_trading(content_lower: str, base_score: int) -> Tuple[str, 
     return "Insider Trading", base_score
 
 
+def _analyze_acquisition(content_lower: str, base_score: int) -> Tuple[str, int]:
+    """Refine Acquisition / M&A category and score from downloaded filing content.
+
+    Priority: amount-based tiers first, then sub-type fallback.
+    An international/overseas expansion applies a +5 bonus (capped at 90).
+    """
+    amount_cr = _extract_amount_crores(content_lower)
+
+    is_jv    = any(kw in content_lower for kw in ("joint venture", "jv agreement"))
+    is_stake = any(kw in content_lower for kw in ("acquisition of stake", "acquire equity",
+                                                   "strategic investment", "strategic stake"))
+    is_intl  = any(kw in content_lower for kw in ("international", "overseas", "foreign",
+                                                   "global", "abroad"))
+
+    # Score by deal size first
+    if amount_cr >= 500:
+        cat, score = "Acquisition / M&A - Large", ACQUISITION_SCORES["large"]
+    elif amount_cr >= 100:
+        cat, score = "Acquisition / M&A - Mid", ACQUISITION_SCORES["mid"]
+    elif amount_cr >= 10:
+        cat, score = "Acquisition / M&A - Small", ACQUISITION_SCORES["small"]
+    elif is_stake:
+        cat, score = "Acquisition / M&A - Stake", ACQUISITION_SCORES["stake"]
+    elif is_jv:
+        cat, score = "Acquisition / M&A - JV", ACQUISITION_SCORES["jv"]
+    else:
+        cat, score = "Acquisition / M&A - New Co", ACQUISITION_SCORES["new_co"]
+
+    if is_intl:
+        score = min(score + ACQUISITION_SCORES["intl_bonus"], 90)
+
+    return cat, score
+
+
 def _adjust_by_content(category: str, score: int, content_lower: str, face_value: float = None) -> Tuple[str, int]:
     """
     Adjust category and/or score based on actual filing content.
@@ -414,6 +451,7 @@ def _adjust_by_content(category: str, score: int, content_lower: str, face_value
         "Rumour Verification": _analyze_rumour,
         "Insider Trading": _analyze_insider_trading,
         "Voting Results": _analyze_voting_result,
+        "Acquisition / M&A": _analyze_acquisition,
     }
     analyzer = analyzers.get(category)
     if analyzer:
@@ -498,7 +536,7 @@ def _time_decay(filing_date_str, now: datetime = None) -> float:
             else:
                 return TIME_DECAY_UNKNOWN
         
-        age_days = (now - filing_dt).days
+        age_days = _business_days_between(filing_dt, now)
         if age_days < 0:
             return 1.0
         for max_days, multiplier in TIME_DECAY_TIERS:

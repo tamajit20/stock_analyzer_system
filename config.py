@@ -600,6 +600,29 @@ SIGNAL_SCORER_PARAMS = {
     "no_catalyst_earnings_exception_fin_min": 70,  # financial normalized must be >= 70
     "no_catalyst_earnings_exception_fil_min": 70,  # filing normalized must be >= 70
     "no_catalyst_earnings_cap": 52,               # raised cap for earnings exception (BUY allowed, STRONG_BUY not)
+    # Acquisition / M&A exception: only real external deals qualify (>=72 excludes New Co=62,
+    # JV=68, and base/no-content=70; SAST/own-share purchases excluded by code logic).
+    # STRONG_BUY (58+) still requires an active dynamic catalyst (insider/FII/promoter).
+    "no_catalyst_ma_exception_filing_min": 70,   # M&A filing_score >= this qualifies (excludes SAST only)
+    "no_catalyst_ma_cap": 55,                    # raised cap for full M&A exception (BUY allowed, STRONG_BUY not)
+    "no_catalyst_ma_floor": 40,                  # Full M&A floor: Large/Mid/Small deal guarantees BUY-level score
+    "no_catalyst_ma_stake_floor": 36,            # Stake acquisition floor: minority stake, lower confidence
+    # Buyback exception: active/large buyback signals management undervaluation confidence
+    "no_catalyst_buyback_exception_filing_min": 87,  # Buyback filing_score >= this qualifies (active/large)
+    "no_catalyst_buyback_cap": 40,               # capped at HOLD max — buyback alone never reaches BUY tab
+    "no_catalyst_buyback_floor": 36,             # Buyback floor: modest HOLD-level signal
+    # Order win exception: tiered by order value (encoded in filing_score)
+    # Score tiers: >=1000Cr=95, 100-1000Cr=90, 10-100Cr=80, <10Cr=65-70
+    "no_catalyst_order_exception_filing_min": 80,   # minimum order win score to qualify (>=10 Cr)
+    "no_catalyst_order_large_threshold": 90,        # >=100 Cr order
+    "no_catalyst_order_large_cap": 55,              # raised cap for large order win
+    "no_catalyst_order_large_floor": 42,            # large order floor (strong BUY signal)
+    "no_catalyst_order_mid_floor": 38,              # 10-100 Cr order floor
+    # Catalyst floor: if ANY filing reaches this score threshold, guarantee a minimum
+    # total_score regardless of other components being flat.
+    # Prevents powerful single events from being buried by composite averaging.
+    "catalyst_filing_threshold": 65,   # filing_score >= this = "catalyst event"
+    "catalyst_score_floor": 32,        # if catalyst present, total score >= this (WATCH minimum)
 }
 
 # ============================================================================
@@ -637,6 +660,14 @@ FILING_RULES_CONFIG = [
     ("Product Recall", 50, ["product recall"], []),
     # Low-Medium Value (30-49)
     ("Director Change", 40, ["director", "retirement of director", "appointment", "resignation"], []),
+    # M&A / Expansion — must come BEFORE Subsidiary Update to take priority on "wholly owned subsidiary incorporated"
+    ("Acquisition / M&A", 70,
+     ["new co incorporation", "new company incorporated", "incorporated a new company",
+      "incorporation of a new", "wholly owned subsidiary incorporated",
+      "joint venture agreement", "jv agreement", "scheme of amalgamation",
+      "strategic acquisition", "acquisition of company", "acquire stake",
+      "acquisition of shares in", "acquisition of business"],
+     ["newcoincorporation", "newsubsidiary", "jointventure", "amalgamation"]),
     ("Subsidiary Update", 35, ["subsidiary", "dissolution", "wholly owned"], []),
     ("Corporate Governance", 35, ["corporate governance"], ["corporate_governance"]),
     ("Voting Results", 35, ["voting", "postal ballot", "resolution"], ["voting"]),
@@ -659,6 +690,17 @@ SAST_VALUE_TIERS = {
     "10_to_100cr": 80,
     "default": 80,
     "disposal": 15,
+}
+
+# Acquisition / M&A score tiers
+ACQUISITION_SCORES = {
+    "large": 85,        # Deal value ≥ 500 Cr
+    "mid": 78,          # 100–500 Cr
+    "small": 72,        # 10–100 Cr
+    "stake": 72,        # Stake acquisition, value unknown
+    "jv": 68,           # Joint venture
+    "new_co": 62,       # New company incorporation (no stated value)
+    "intl_bonus": 5,    # Overseas / international expansion bonus
 }
 
 # Board meeting agenda boost values
@@ -789,7 +831,7 @@ RATING_FORMULA = {
 # DATA RETENTION & ARCHIVING
 # ============================================================================
 DATA_RETENTION_POLICY = {
-    "raw_5min_days": 7,  # Keep raw 5-min snapshots for 7 days
+    "raw_5min_days": 14, # Keep raw 5-min snapshots for 14 days (matches M&A significance window)
     "archive_daily_days": 90,  # Keep daily aggregates for 90 days
     "archive_weekly_days": 180,  # Keep weekly for 6 months
     "archive_quarterly_forever": True,  # Keep quarterly forever

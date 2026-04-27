@@ -271,7 +271,7 @@
 
             <!-- Recent Movers Tab -->
             <section class="card tab-pane" id="tab-recent-movers">
-                <h2>Recent Movers <small style="font-weight:normal;color:#6b7280;font-size:0.6em">(ranked by filing value in the selected window, click to see filings)</small></h2>
+                <h2>Trending <small style="font-weight:normal;color:#6b7280;font-size:0.6em">(ranked by filing value in the selected window, click to see filings)</small></h2>
                 <div class="table-search-bar">
                     <input type="text" id="recentMoversSearch" class="table-search-input" placeholder="Search symbol or company name..." autocomplete="off">
                     <button class="table-search-clear" id="recentMoversSearchClear" title="Clear">&#10005;</button>
@@ -327,7 +327,7 @@
 
             <!-- Active Signals Tab -->
             <section class="card tab-pane" id="tab-active-signals">
-                <h2>Active Signals
+                <h2>Signals
                     <small style="font-weight:normal;color:#6b7280;font-size:0.6em">
                         (nightly scores from signal_history &mdash; last run at 2:30 AM)
                     </small>
@@ -378,12 +378,23 @@
 
             <!-- Signal Scores Tab -->
             <section class="card tab-pane" id="tab-signal-scores">
-                <h2>Signal Scores <small style="font-weight:normal;color:#6b7280;font-size:0.6em">(composite: Insider + Financial + FII + Governance + Filing)</small></h2>
+                <h2>Scores <small style="font-weight:normal;color:#6b7280;font-size:0.6em">(composite: Insider + Financial + FII + Governance + Filing)</small></h2>
 
                 <div class="table-search-bar">
                     <input type="text" id="signalScoresSearch" class="table-search-input" placeholder="Search symbol or company name..." autocomplete="off">
                     <button class="table-search-clear" id="signalScoresSearchClear" title="Clear">&#10005;</button>
                     <button class="tab-refresh-btn" title="Refresh">&#8635; Refresh</button>
+                </div>
+
+                <div class="filter-chips" id="signalFilterChips">
+                    <span class="filter-chip-label">Filter:</span>
+                    <button class="filter-chip sig-filter-chip active" data-filter="">All</button>
+                    <button class="filter-chip sig-filter-chip" data-filter="has_catalyst">&#x26A1; Catalyst</button>
+                    <button class="filter-chip sig-filter-chip" data-filter="has_acquisition">&#x1F3E2; M&amp;A</button>
+                    <button class="filter-chip sig-filter-chip" data-filter="has_order_win">&#x1F4E6; Order Win</button>
+                    <button class="filter-chip sig-filter-chip" data-filter="has_insider_buy">&#x25B2; Insider Buy</button>
+                    <button class="filter-chip sig-filter-chip" data-filter="has_dividend">&#x1F4B0; Dividend</button>
+                    <button class="filter-chip sig-filter-chip" data-filter="fii_increasing">FII &#x25B2;</button>
                 </div>
 
                 <div class="table-wrapper">
@@ -740,7 +751,7 @@
     </div>
 
     <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script>
-    <script src="{{ url_for('static', filename='dashboard.js') }}?v=26"></script>
+    <script src="{{ url_for('static', filename='dashboard.js') }}?v=32"></script>
     <script src="{{ url_for('static', filename='notifications.js') }}?v=7"></script>
 </body>
 </html>

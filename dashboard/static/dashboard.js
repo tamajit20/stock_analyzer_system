@@ -66,6 +66,12 @@ const searchState = {
 // Action feed state
 const actionFeedState = { days: 7, category: '' };
 
+// Signal Scores filter state
+const signalActiveFilters = new Set();
+
+// Watchlist filter state for Signal Scores tab
+const watchlist = new Set();
+
 // Recent Movers: user-selected days filter (default 7)
 let recentMoversDays = 7;
 
@@ -186,6 +192,15 @@ function renderPaginationControls(table) {
 }
 
 // Tab navigation
+// Global delegated listener — clicking any .cdm-open-cell opens the CDM popup
+document.addEventListener('click', e => {
+    const cell = e.target.closest('.cdm-open-cell');
+    if (cell && cell.dataset.symbol) {
+        e.stopPropagation();
+        openCompanyDetailModal(cell.dataset.symbol);
+    }
+});
+
 document.addEventListener('DOMContentLoaded', () => {
     restoreDashboardViewState();
     setActiveTab(activeTab);
@@ -375,6 +390,10 @@ async function updateTableData(table) {
         if (table === 'recentMovers') {
             extraParams += `&days=${encodeURIComponent(recentMoversDays)}`;
         }
+        if (table === 'signalScores') {
+            if (signalActiveFilters.size > 0) extraParams += `&filter=${encodeURIComponent([...signalActiveFilters].join(','))}`;
+            if (watchlist.size > 0) extraParams += `&watchlist=${encodeURIComponent([...watchlist].join(','))}`;
+        }
         const url = `${API[table]}?page=${state.page}&per_page=${state.per_page}${searchParam}${extraParams}`;
         const response = await fetch(url);
         let data = await response.json();
@@ -487,8 +506,8 @@ function updateEntriesTable(entries) {
         return `
         <tr class="entry-row ${hasDetail ? 'expandable' : ''}" data-detail="${detailId}" onclick="toggleDetail('${detailId}')">
             <td class="expand-icon">${hasDetail ? (isOpen ? '&#9660;' : '&#9654;') : ''}</td>
-            <td><span class="symbol-cell">${escapeHtml(e.symbol)}</span></td>
-            <td class="title-cell">${escapeHtml(e.title || e.company)}</td>
+            <td><span class="symbol-cell cdm-open-cell" data-symbol="${escapeHtml(e.symbol)}" style="cursor:pointer" title="Open details">${escapeHtml(e.symbol)}</span></td>
+            <td class="title-cell cdm-open-cell" data-symbol="${escapeHtml(e.symbol)}" style="cursor:pointer" title="Open details">${escapeHtml(e.title || e.company)}</td>
             <td>${filingBadge(e.filing_category || 'N/A', e.filing_score || 0)}</td>
             <td>${sourceBadge(e.source)}</td>
             <td><small>${escapeHtml(e.source_file || '')}</small></td>
@@ -541,8 +560,8 @@ function updateCompaniesTable(companies) {
     }
     tbody.innerHTML = companies.map(c => `
         <tr>
-            <td><span class="symbol-cell">${escapeHtml(c.symbol)}</span></td>
-            <td>${escapeHtml(c.name)}</td>
+            <td><span class="symbol-cell cdm-open-cell" data-symbol="${escapeHtml(c.symbol)}" style="cursor:pointer" title="Open details">${escapeHtml(c.symbol)}</span></td>
+            <td class="cdm-open-cell" data-symbol="${escapeHtml(c.symbol)}" style="cursor:pointer" title="Open details">${escapeHtml(c.name)}</td>
             <td>${escapeHtml(c.sector)}</td>
             <td>${sourceBadge(c.exchange)}</td>
             <td><code style="font-size:0.82em">${escapeHtml(c.isin)}</code></td>
@@ -573,8 +592,8 @@ function updateTopStocksTable(stocks) {
         <tr class="entry-row expandable" onclick="toggleStockDetail('${escapeHtml(s.symbol)}')">
             <td class="expand-icon">${isOpen ? '&#9660;' : '&#9654;'}</td>
             <td>${i + 1}</td>
-            <td><span class="symbol-cell">${escapeHtml(s.symbol)}</span></td>
-            <td>${escapeHtml(s.name || '')}</td>
+            <td><span class="symbol-cell cdm-open-cell" data-symbol="${escapeHtml(s.symbol)}" style="cursor:pointer" title="Open details">${escapeHtml(s.symbol)}</span></td>
+            <td class="cdm-open-cell" data-symbol="${escapeHtml(s.symbol)}" style="cursor:pointer" title="Open details">${escapeHtml(s.name || '')}</td>
             <td class="rating-cell">${ratingBadge(s.rating_score || 0, s.rating_label || 'N/A')}</td>
             <td class="count-cell">${s.count} <small>(${s.high_value_count || 0} hi)</small></td>
             <td>${sourceBadge(s.source)}</td>
@@ -615,8 +634,8 @@ function updateRecentMoversTable(stocks) {
         <tr class="entry-row expandable" onclick="toggleRecentMoverDetail('${escapeHtml(s.symbol)}')">
             <td class="expand-icon">${isOpen ? '&#9660;' : '&#9654;'}</td>
             <td>${i + 1}</td>
-            <td><span class="symbol-cell">${escapeHtml(s.symbol)}</span></td>
-            <td>${escapeHtml(s.name || '')}</td>
+            <td><span class="symbol-cell cdm-open-cell" data-symbol="${escapeHtml(s.symbol)}" style="cursor:pointer" title="Open details">${escapeHtml(s.symbol)}</span></td>
+            <td class="cdm-open-cell" data-symbol="${escapeHtml(s.symbol)}" style="cursor:pointer" title="Open details">${escapeHtml(s.name || '')}${boosterBadgesHtml(s.boosters || [])}</td>
             <td class="rating-cell">${ratingBadge(s.rating_score || 0, s.rating_label || 'N/A')}</td>
             <td class="count-cell">${s.count} <small>(${s.high_value_count || 0} hi)</small></td>
             <td>${sourceBadge(s.source)}</td>
@@ -706,7 +725,12 @@ async function loadRecentMoverEntries(symbol) {
 
 // Shared helper: render one filing sub-row with order win highlighting
 function _entryRowHtml(e) {
-    const owCls = (e.filing_category || '').toLowerCase().includes('order win') ? ' class="order-win-row"' : '';
+    const catLower = (e.filing_category || '').toLowerCase();
+    const owCls = catLower.includes('order win')
+        ? ' class="order-win-row"'
+        : catLower.includes('acquisition')
+            ? ' class="acquisition-row"'
+            : '';
     const linkCell = e.link ? `<a href="${escapeHtml(e.link)}" target="_blank" rel="noopener noreferrer">View Filing</a>` : '-';
     return `<tr${owCls}>
         <td>${filingBadge(e.filing_category, e.filing_score)}</td>
@@ -828,10 +852,10 @@ function updateSignalScoresTable(stocks) {
             : `<span style="color:#ef4444;font-weight:600">${adj.toFixed(1)}</span>`;
 
         const rowId = `sr_${i}`;
-        rows += `<tr class="signal-row" data-row="${rowId}" title="Click to expand business reasons">
+        rows += `<tr class="signal-row" data-row="${rowId}" data-symbol="${escapeHtml(s.symbol)}" title="Click to expand business reasons">
             <td class="count-cell">${i + 1} <span class="expand-arrow">▶</span></td>
-            <td class="symbol-cell">${escapeHtml(s.symbol)}</td>
-            <td><div class="stock-name-cell">${escapeHtml(s.name)}</div>${signalHighlights(s)}</td>
+            <td class="symbol-cell cdm-open-cell" data-symbol="${escapeHtml(s.symbol)}" style="cursor:pointer" title="Open details">${escapeHtml(s.symbol)}</td>
+            <td class="cdm-open-cell" data-symbol="${escapeHtml(s.symbol)}" style="cursor:pointer" title="Open details"><div class="stock-name-cell">${escapeHtml(s.name)}</div>${signalHighlights(s)}${boosterBadgesHtml(s.boosters || [])}</td>
             <td class="rating-cell">${signalScoreBadge(s.total_score)}</td>
             <td class="rating-cell">${signalTypeBadge(s.signal_type)}</td>
             <td>${componentBars(s)}</td>
@@ -859,9 +883,10 @@ function updateSignalScoresTable(stocks) {
         });
     }
 
-    // Attach click handlers for expand
+    // Attach click handlers for row expand (CDM handled by global delegated listener)
     tbody.querySelectorAll('.signal-row').forEach(row => {
         row.addEventListener('click', (e) => {
+            if (e.target.closest('.cdm-open-cell')) return; // handled globally
             const detailRow = document.getElementById('detail_' + row.dataset.row);
             if (!detailRow) return;
             const expanded = detailRow.classList.toggle('signal-detail-open');
@@ -882,6 +907,26 @@ function highlightNumbers(text) {
         .replace(/([▲▼][^\s<,;]*(?:\s*pts)?)/g, '<strong class="hn-trend">$1</strong>')
         .replace(/(\d+\/100)/g, '<strong class="hn-score">$1</strong>');
 }
+
+// ── Booster badges ────────────────────────────────────────────────────────────
+// Renders coloured pulsing pills for special scoring conditions (M&A floor,
+// catalyst floor, strong earnings exception, order wins, etc.).
+function boosterBadgesHtml(boosters) {
+    if (!boosters || !boosters.length) return '';
+    const typeConfig = {
+        'MA':       { cls: 'booster-ma',       icon: '🏢' },
+        'earnings': { cls: 'booster-earnings',  icon: '📊' },
+        'catalyst': { cls: 'booster-catalyst',  icon: '⚡' },
+        'order':    { cls: 'booster-order',     icon: '📦' },
+    };
+    const pills = boosters.map(b => {
+        const cfg = typeConfig[b.type] || { cls: 'booster-catalyst', icon: '★' };
+        const scoreStr = b.score ? ` · ${b.score}` : '';
+        return `<span class="booster-badge ${cfg.cls}">${cfg.icon} ${escapeHtml(b.label)}${scoreStr}</span>`;
+    });
+    return `<div class="booster-badges">${pills.join('')}</div>`;
+}
+// ─────────────────────────────────────────────────────────────────────────────
 
 // Extract key metrics from reasons text as coloured inline chips shown in the main row.
 function signalHighlights(s) {
@@ -959,6 +1004,17 @@ function signalHighlights(s) {
         chips.push(`<span class="sh-chip sh-order-win">&#x1F4E6; ${escapeHtml(best.category)}</span>`);
     }
 
+    // ── Acquisitions / M&A ───────────────────────────────────────────────────
+    const acqs = r.acquisitions || [];
+    if (acqs.length > 0) {
+        chips.push(`<span class="sh-chip sh-acquisition">&#x1F3E2; ${escapeHtml(acqs[0].category)}</span>`);
+    }
+
+    // ── Catalyst (high-value filing not already shown by a specific chip) ────
+    if ((r.flags || {}).has_catalyst && !(r.flags || {}).has_acquisition && !(r.flags || {}).has_order_win) {
+        chips.push(`<span class="sh-chip sh-catalyst">&#x26A1; Catalyst</span>`);
+    }
+
     if (!chips.length) return '';
     return `<div class="signal-highlights">${chips.join('')}</div>`;
 }
@@ -981,6 +1037,31 @@ function renderOrderWinsTable(orderWins) {
     }).join('');
     return `<div class="it-wrap">
         <div class="it-section-label">Order Wins detected</div>
+        <table class="it-table">
+            <thead><tr><th>Date</th><th>Category</th><th>Description</th><th>Filing</th></tr></thead>
+            <tbody>${rows}</tbody>
+        </table>
+    </div>`;
+}
+
+function renderAcquisitionsTable(acquisitions) {
+    if (!acquisitions || acquisitions.length === 0) return '';
+    const rows = acquisitions.map(acq => {
+        const desc = acq.description
+            ? escapeHtml(acq.description).substring(0, 140) + (acq.description.length > 140 ? '\u2026' : '')
+            : '\u2014';
+        const linkCell = acq.link
+            ? `<a href="${escapeHtml(acq.link)}" target="_blank" rel="noopener noreferrer" class="it-link">View Filing</a>`
+            : '\u2014';
+        return `<tr>
+            <td class="it-date">${escapeHtml(acq.date || '')}</td>
+            <td>${filingBadge(acq.category, acq.score)}</td>
+            <td class="it-title">${desc}</td>
+            <td>${linkCell}</td>
+        </tr>`;
+    }).join('');
+    return `<div class="it-wrap">
+        <div class="it-section-label">Acquisitions / M&amp;A detected</div>
         <table class="it-table">
             <thead><tr><th>Date</th><th>Category</th><th>Description</th><th>Filing</th></tr></thead>
             <tbody>${rows}</tbody>
@@ -1019,17 +1100,23 @@ function renderInsiderTradesTable(trades) {
 
 function renderSignalReasons(s) {
     const r = s.reasons || {};
+    const maBooster = (s.boosters || []).find(b => b.type === 'MA');
+    const acqScore = maBooster ? Math.min(100, maBooster.score || 0) : 0;
     const comps = [
         { key: 'insider',         label: 'Insider Trading',   color: '#6366f1', score: s.insider },
         { key: 'financial',       label: 'Financial Metrics', color: '#10b981', score: s.financial },
         { key: 'fii',             label: 'FII Activity',      color: '#f59e0b', score: s.fii },
+        { key: 'shareholding',    label: 'Shareholding',      color: '#06b6d4', score: s.shareholding ?? null },
         { key: 'governance',      label: 'Governance',        color: '#8b5cf6', score: s.governance },
         { key: 'filing',          label: 'Filings',           color: '#3b82f6', score: s.filing },
         { key: 'price_momentum',  label: 'Price Momentum',    color: '#ef4444', score: s.price_momentum ?? null },
+        { key: '_acq',            label: 'Acquisition / M&A', color: '#f97316', score: acqScore > 0 ? acqScore : null },
         { key: 'historical',      label: 'Historical Trend',  color: '#6b7280', score: null },
     ];
     const cards = comps.map(c => {
-        const text = r[c.key] || 'No data available';
+        const text = c.key === '_acq'
+            ? (maBooster ? `${maBooster.label || 'M&A filing'} (filing score: ${maBooster.score || 0})` : 'No M&A activity detected')
+            : (r[c.key] || 'No data available');
         const pct  = c.score !== null ? Math.min(100, Math.max(0, c.score)) : 0;
         const scoreHtml = c.score !== null
             ? `<span class="reason-score" style="background:${c.color}22;color:${c.color}">${Math.round(c.score)}/100</span>`
@@ -1047,7 +1134,9 @@ function renderSignalReasons(s) {
             ? renderInsiderTradesTable(r.insider_trades)
             : (c.key === 'filing')
                 ? renderOrderWinsTable(r.order_wins)
-                : '';
+                : (c.key === '_acq')
+                    ? renderAcquisitionsTable(r.acquisitions)
+                    : '';
         return `<div class="signal-reason-card">
             <div class="reason-header">
                 <span class="reason-label" style="color:${c.color}">${c.label}</span>
@@ -1101,24 +1190,32 @@ function signalTypeBadge(type) {
     return `<span class="signal-type-badge ${m.cls}">${m.label}</span>`;
 }
 
+// Single source-of-truth for all component bar definitions.
+// Used by componentBars() (tile cards), _renderCdmOverview() (CDM modal),
+// and renderSignalReasons() (Scores breakdown) — add/remove here once.
+const SCORE_COMPONENT_DEFS = [
+    { key: 'insider',        short: 'INS', full: 'Insider Activity',  color: '#6366f1' },
+    { key: 'financial',      short: 'FIN', full: 'Financial Health',   color: '#10b981' },
+    { key: 'fii',            short: 'FII', full: 'FII / DII Flow',     color: '#f59e0b' },
+    { key: 'shareholding',   short: 'SHP', full: 'Shareholding',       color: '#06b6d4' },
+    { key: 'governance',     short: 'GOV', full: 'Governance',         color: '#8b5cf6' },
+    { key: 'filing',         short: 'FIL', full: 'Filing Score',       color: '#3b82f6' },
+    { key: 'price_momentum', short: 'MOM', full: 'Price Momentum',     color: '#ef4444' },
+    { key: '_acq',           short: 'ACQ', full: 'Acquisition / M&A',  color: '#f97316' },
+];
+
 function componentBars(s) {
-    const comps = [
-        { key: 'insider',        label: 'INS', color: '#6366f1' },
-        { key: 'financial',      label: 'FIN', color: '#10b981' },
-        { key: 'fii',            label: 'FII', color: '#f59e0b' },
-        { key: 'governance',     label: 'GOV', color: '#8b5cf6' },
-        { key: 'filing',         label: 'FIL', color: '#3b82f6' },
-        { key: 'price_momentum', label: 'MOM', color: '#ef4444' },
-    ];
+    const maBooster = (s.boosters || []).find(b => b.type === 'MA');
+    const acqScore = maBooster ? Math.min(100, maBooster.score || 0) : 0;
     const wt = s.weights || {};
-    return `<div class="component-bars">${comps.map(c => {
-        const raw = s[c.key] || 0;
+    return `<div class="component-bars">${SCORE_COMPONENT_DEFS.map(c => {
+        const raw = c.key === '_acq' ? acqScore : (s[c.key] || 0);
         const weight = wt[c.key] || 0;
         const pct = Math.min(100, Math.max(0, raw));
         const hasError = (s.errors||[]).some(e => e.component === c.key && e.severity === 'error');
         const barCls = hasError ? 'comp-bar-error' : '';
-        return `<div class="comp-bar-row" title="${c.label}: raw=${raw.toFixed(1)}, weight=${weight}">
-            <span class="comp-bar-label">${c.label}</span>
+        return `<div class="comp-bar-row" title="${c.full}: ${raw.toFixed(1)}, weight=${weight}">
+            <span class="comp-bar-label">${c.short}</span>
             <div class="comp-bar-track">
                 <div class="comp-bar-fill ${barCls}" style="width:${pct}%;background:${c.color}"></div>
             </div>
@@ -1361,37 +1458,21 @@ function asSignalCard(s) {
         'NEUTRAL':    'signal-error',
     }[s.signal_type] || 'signal-error';
 
-    const components = [
-        { label: 'INS', val: s.insider,        color: '#6366f1' },
-        { label: 'FIN', val: s.financial,      color: '#10b981' },
-        { label: 'FII', val: s.fii,            color: '#f59e0b' },
-        { label: 'GOV', val: s.governance,     color: '#8b5cf6' },
-        { label: 'FIL', val: s.filing,         color: '#0ea5e9' },
-        { label: 'MOM', val: s.price_momentum ?? 0, color: '#ef4444' },
-    ];
-    const barsHtml = components.map(c => {
-        const pct = Math.min(100, c.val).toFixed(0);
-        return `<div class="as-bar-row">
-            <span class="as-bar-label">${c.label}</span>
-            <div class="comp-bar-track"><div class="comp-bar-fill" style="width:${pct}%;background:${c.color}"></div></div>
-            <span class="as-bar-val">${c.val}</span>
-        </div>`;
-    }).join('');
-
     const predHtml = s.prediction ? `<div class="as-prediction">${escapeHtml(s.prediction)}</div>` : '';
     const tlHtml   = s.timeline   ? `<div class="as-timeline">${escapeHtml(s.timeline)}</div>` : '';
     const scoreColor = s.score >= 22 ? '#059669' : s.score >= 18 ? '#10b981' : s.score >= 12 ? '#92400e' : '#374151';
+    const boosterHtml = boosterBadgesHtml(s.boosters || []);
 
     return `<div class="as-card as-clickable" onclick="openCompanyDetailModal('${escapeHtml(s.symbol)}')">
         <div class="as-card-header">
             <span class="as-symbol">${escapeHtml(s.symbol)}</span>
             <span class="signal-type-badge ${typeCls}">${escapeHtml(s.signal_type.replace('_',' '))}</span>
         </div>
+        ${boosterHtml}
         <div class="as-score" style="color:${scoreColor}">${s.score.toFixed(1)} <span class="as-score-label">/ 100</span></div>
         ${predHtml}${tlHtml}
-        <div class="as-bars">${barsHtml}</div>
+        ${componentBars(s)}
         <div class="as-card-footer">${escapeHtml(s.signal_time || '')}</div>
-        <div class="as-card-view-btn">&#128269; View Details</div>
     </div>`;
 }
 
@@ -1408,7 +1489,6 @@ function asExitCard(s) {
         </div>
         <div class="as-prediction">Consider booking profits or reviewing position</div>
         <div class="as-card-footer">${escapeHtml(s.signal_time || '')}</div>
-        <div class="as-card-view-btn">&#128269; View Details</div>
     </div>`;
 }
 // ─────────────────────────────────────────────────────────────────────────────
@@ -1552,22 +1632,21 @@ function _renderCdmOverview(symbol, data) {
 
     // Signal details
     if (sig) {
+        const boosters = (sig.triggers_detail || {}).boosters || [];
+        if (boosters.length) {
+            html += boosterBadgesHtml(boosters);
+        }
         html += '<div class="cdm-section-title">Signal Components</div>';
-        const comps = [
-            ['Insider Activity',  sig.insider,    '#6366f1'],
-            ['Financial Health',  sig.financial,  '#10b981'],
-            ['FII / DII Flow',    sig.fii,        '#f59e0b'],
-            ['Governance',        sig.governance, '#8b5cf6'],
-            ['Filing Score',      sig.filing,     '#0ea5e9'],
-        ];
-        html += '<div class="cdm-comp-bars">' + comps.map(([label, val, color]) => {
-            const pct = Math.min(100, parseFloat(val || 0)).toFixed(0);
-            return `<div class="cdm-bar-row">
-                <span class="cdm-bar-label">${label}</span>
-                <div class="cdm-bar-track"><div class="cdm-bar-fill" style="width:${pct}%;background:${color}"></div></div>
-                <span class="cdm-bar-val">${parseFloat(val || 0).toFixed(1)}</span>
-            </div>`;
-        }).join('') + '</div>';
+        // Enrich sig with any fields that only live in triggers_detail
+        // (so componentBars() sees shareholding, price_momentum, boosters, errors)
+        const _td = sig.triggers_detail || {};
+        const sigEnriched = Object.assign({}, sig, {
+            shareholding:   sig.shareholding   !== undefined ? sig.shareholding   : (_td.shareholding   || 0),
+            price_momentum: sig.price_momentum !== undefined ? sig.price_momentum : (_td.price_momentum || 0),
+            boosters:       sig.boosters       !== undefined ? sig.boosters       : (_td.boosters       || []),
+            errors:         sig.errors         !== undefined ? sig.errors         : (_td.errors         || []),
+        });
+        html += componentBars(sigEnriched);
 
         if (sig.prediction || sig.timeline) {
             html += `<div class="cdm-profile-grid">`;
@@ -2035,9 +2114,11 @@ function _renderCdmFilings(symbol, data) {
             el.innerHTML = `<div class="cdm-section-title">Recent Filings (${entries.length})</div>
             <div>${entries.map(e => {
                 const scoreColor = e.filing_score >= 5 ? '#34d399' : e.filing_score >= 2 ? '#f59e0b' : '#64748b';
+                const rawDesc = e.description ? e.description.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim() : '';
+                const displayText = escapeHtml(rawDesc || e.filing_category || e.title || 'Filing');
                 return `<div class="cdm-filing-item">
                     <div class="cdm-filing-title">
-                        ${e.link ? `<a href="${escapeHtml(e.link)}" target="_blank" rel="noopener noreferrer">${escapeHtml(e.title || 'Filing')}</a>` : escapeHtml(e.title || 'Filing')}
+                        ${e.link ? `<a href="${escapeHtml(e.link)}" target="_blank" rel="noopener noreferrer">${displayText}</a>` : displayText}
                     </div>
                     <div class="cdm-filing-meta">
                         <span>${escapeHtml(e.fetch_time || e.pub_date || '')}</span>
@@ -2339,6 +2420,19 @@ document.addEventListener('DOMContentLoaded', () => {
             actionFeedState.category = chip.dataset.cat;
             paginationState.actions.page = 1;
             updateActionsTable();
+        });
+    });
+
+    // ── Signal Scores: filter chips ───────────────────────────────────────────
+    document.querySelectorAll('.sig-filter-chip').forEach(btn => {
+        btn.addEventListener('click', () => {
+            document.querySelectorAll('.sig-filter-chip').forEach(b => b.classList.remove('active'));
+            const f = btn.dataset.filter;
+            signalActiveFilters.clear();
+            if (f) signalActiveFilters.add(f);
+            btn.classList.add('active');
+            paginationState.signalScores.page = 1;
+            updateTableData('signalScores');
         });
     });
 
@@ -2730,6 +2824,7 @@ const ACTION_CATEGORY_COLORS = {
     'Dividend':                { bg: 'rgba(139,92,246,0.12)', color: '#8b5cf6' },
     'Buyback':                 { bg: 'rgba(245,158,11,0.12)', color: '#f59e0b' },
     'Order Win':               { bg: 'rgba(59,130,246,0.12)', color: '#3b82f6' },
+    'Acquisition / M&A':       { bg: 'rgba(5,150,105,0.13)',  color: '#059669' },
     'Stock Split/Bonus':       { bg: 'rgba(245,158,11,0.12)', color: '#fbbf24' },
     'Financial Results':       { bg: 'rgba(99,102,241,0.10)', color: '#818cf8' },
     'Financial Results (Quarterly)': { bg: 'rgba(99,102,241,0.10)', color: '#818cf8' },
@@ -2773,8 +2868,8 @@ async function updateActionsTable() {
         }
         tbody.innerHTML = rows.map(r => `<tr>
             <td class="date-cell">${escapeHtml(r.date || '')}</td>
-            <td><span class="symbol-cell">${escapeHtml(r.symbol)}</span></td>
-            <td>${escapeHtml(r.company_name || '')}</td>
+            <td><span class="symbol-cell cdm-open-cell" data-symbol="${escapeHtml(r.symbol)}" style="cursor:pointer" title="Open details">${escapeHtml(r.symbol)}</span></td>
+            <td class="cdm-open-cell" data-symbol="${escapeHtml(r.symbol)}" style="cursor:pointer" title="Open details">${escapeHtml(r.company_name || '')}</td>
             <td>${actionTypeBadge(r.action_type || '')}</td>
             <td class="desc-cell">${highlightNumbers(escapeHtml(r.detail || ''))}</td>
             <td class="count-cell">${highlightNumbers(escapeHtml(r.value_label || ''))}</td>

@@ -546,6 +546,17 @@ class StockAnalyzerApp:
                             record.get("link", "")
                         )
 
+                        # Fallback: try PDF shareholding parser when XBRL parse returned nothing
+                        # and the filing is categorised as a shareholding change.
+                        if not structured_data and filing_content:
+                            _link_lower = record.get("link", "").lower()
+                            _cat_lower = (filing_cat or "").lower()
+                            if (_link_lower.endswith('.pdf')
+                                    and ('shareholding' in _cat_lower or 'shp' in _cat_lower)):
+                                _pdf_shp = parse_shareholding_pdf(record.get("link", ""), filing_content)
+                                if _pdf_shp:
+                                    structured_data = _pdf_shp
+
                         # Extract event date/time from description + filing content
                         _evt_date, _evt_time, _evt_end_time = _extract_event_datetime(
                             filing_cat,
@@ -831,7 +842,7 @@ class StockAnalyzerApp:
                         symbol
                     )
 
-                    if score > SIGNAL_THRESHOLDS.get("buy_signal", 18):
+                    if score > SIGNAL_THRESHOLDS["buy_signal"]:
                         signal_type, desc = SignalClassifier.classify_signal(
                             score,
                             SIGNAL_THRESHOLDS,

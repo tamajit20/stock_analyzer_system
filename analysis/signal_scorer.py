@@ -11,6 +11,8 @@ from datetime import datetime, timedelta, timezone
 _IST = timezone(timedelta(hours=5, minutes=30))
 def _now_ist(): return datetime.now(_IST).replace(tzinfo=None)
 
+from utils.helpers import business_days_between as _business_days_between
+
 from database.models import (
     DatabaseConnection,
     CompanyModel,
@@ -33,6 +35,7 @@ from config import (
     SIGNAL_SCORER_PARAMS,
     DATA_WINDOWS,
     ORDER_WIN_SCORES,
+    SIGNAL_THRESHOLDS,
 )
 import logging
 
@@ -57,25 +60,28 @@ class SignalScorer:
         Returns: (score, score_breakdown)
         """
         try:
-            # Get recent data (real-time from raw_5min_snapshots)
-            recent_snapshots = self.snapshot_model.get_recent(symbol, hours=48)
+            # Get recent data — 14-day pub_date window so M&A and other
+            # significant filings stay in scope for their full relevance period.
+            recent_snapshots = self.snapshot_model.get_recent(symbol, hours=336)
 
             if not recent_snapshots:
                 logger.warning(f"No recent data for {symbol}")
                 return 0, {}
 
-            # Assign pub_date decay weight to each snapshot (exponential, half-life=90 days).
+            # Assign pub_date decay weight to each snapshot (exponential, half-life=90 trading days).
             # RSS feeds sometimes re-surface old articles (e.g. a 2023 Buyback) with a
             # fresh fetch_timestamp. Scoring components that use _decay_weight will
             # automatically down-weight stale content — old data fades toward 0 instead
             # of being cut off sharply.
+            # Weekends are excluded from the age count — a filing should not decay
+            # over Saturday/Sunday since markets are closed on those days.
             _now_ts = _now_ist()
             for _s in recent_snapshots:
                 _raw_d = _s.get("pub_date") or _s.get("fetch_timestamp")
                 if _raw_d is not None:
                     if not isinstance(_raw_d, datetime):
                         _raw_d = datetime.strptime(str(_raw_d)[:19], "%Y-%m-%d %H:%M:%S")
-                    _age = max(0, (_now_ts - _raw_d).days)
+                    _age = max(0, _business_days_between(_raw_d, _now_ts))
                     _s["_decay_weight"] = 2.0 ** (-_age / 90.0)
                 else:
                     _s["_decay_weight"] = 1.0
@@ -168,18 +174,101 @@ class SignalScorer:
                 and scores.get("fii", 0) == 0
                 and scores.get("shareholding", 0) == 0
             )
+            # ── Pre-compute event-type exceptions ────────────────────────────
+            _ma_fil_min = SIGNAL_SCORER_PARAMS["no_catalyst_ma_exception_filing_min"]
+            _snap = recent_snapshots
+
+            def _cat(s): return (s.get("filing_category") or "").lower()
+            def _fscore(s): return float(s.get("filing_score") or 0)
+
+            # Full company M&A: ALL sub-types (New Co, JV, stake, large) — excludes SAST only.
+            # Score not checked — any M&A category filing surfaces for manual review.
+            _ma_full_exception = any(
+                ("acquisition" in _cat(s) or "m&a" in _cat(s))
+                and "sast" not in _cat(s)
+                for s in _snap
+            )
+            # Stake acquisition (minority stake in another company)
+            _ma_stake_exception = any(
+                "stake" in _cat(s)
+                for s in _snap
+            )
+            # Combined M&A (used for cap logic)
+            _ma_exception = _ma_full_exception or _ma_stake_exception
+            # Best M&A filing info for booster display (highest score, SAST excluded)
+            _best_ma_category = next(
+                (s.get("filing_category") or "Acquisition / M&A" for s in _snap
+                 if ("acquisition" in _cat(s) or "m&a" in _cat(s))
+                     and "sast" not in _cat(s)),
+                "Acquisition / M&A"
+            )
+            _best_ma_filing_score = max(
+                (_fscore(s) for s in _snap
+                 if ("acquisition" in _cat(s) or "m&a" in _cat(s))
+                     and "sast" not in _cat(s)),
+                default=0
+            )
+            # Buyback exception (active/large buyback signals management confidence)
+            _buyback_fil_min = SIGNAL_SCORER_PARAMS["no_catalyst_buyback_exception_filing_min"]
+            _buyback_exception = any(
+                "buyback" in _cat(s) and _fscore(s) >= _buyback_fil_min
+                for s in _snap
+            )
+            _best_buyback_score = max(
+                (_fscore(s) for s in _snap
+                 if "buyback" in _cat(s) and _fscore(s) >= _buyback_fil_min),
+                default=0
+            )
+            _best_buyback_category = next(
+                (s.get("filing_category") or "Buyback" for s in _snap
+                 if "buyback" in _cat(s) and _fscore(s) >= _buyback_fil_min),
+                "Buyback"
+            )
+            # Order win exception (tiered by order value encoded in filing score)
+            _order_large_threshold = SIGNAL_SCORER_PARAMS["no_catalyst_order_large_threshold"]
+            _order_fil_min = SIGNAL_SCORER_PARAMS["no_catalyst_order_exception_filing_min"]
+            _best_order_score = max(
+                (_fscore(s) for s in _snap if "order win" in _cat(s)),
+                default=0
+            )
+            _order_large_exception = _best_order_score >= _order_large_threshold  # >=100 Cr
+            _order_mid_exception = (_best_order_score >= _order_fil_min
+                                    and not _order_large_exception)               # 10-100 Cr
+            _best_order_category = next(
+                (s.get("filing_category") or "Order Win" for s in _snap
+                 if "order win" in _cat(s) and _fscore(s) == _best_order_score and _best_order_score > 0),
+                "Order Win"
+            )
+            # ─────────────────────────────────────────────────────────────────
+            _earnings_exception = False
+            _catalyst_floor_applied = False
+            _ma_floor_applied = False
+            _ma_stake_floor_applied = False
+            _buyback_floor_applied = False
+            _order_floor_applied = False
+
             if _no_catalyst:
                 _fin_norm = scores.get("financial", 0)
                 _fil_norm = scores.get("filing", 0)
-                _fin_min = SIGNAL_SCORER_PARAMS.get("no_catalyst_earnings_exception_fin_min", 70)
-                _fil_min = SIGNAL_SCORER_PARAMS.get("no_catalyst_earnings_exception_fil_min", 70)
+                _fin_min = SIGNAL_SCORER_PARAMS["no_catalyst_earnings_exception_fin_min"]
+                _fil_min = SIGNAL_SCORER_PARAMS["no_catalyst_earnings_exception_fil_min"]
                 _earnings_exception = (_fin_norm >= _fin_min and _fil_norm >= _fil_min)
+                # Determine the highest applicable no-catalyst cap
                 if _earnings_exception:
-                    _cap = SIGNAL_SCORER_PARAMS.get("no_catalyst_earnings_cap", 52)
+                    _cap = SIGNAL_SCORER_PARAMS["no_catalyst_earnings_cap"]
                     _reason = f"earnings exception (fin={_fin_norm:.0f}>={_fin_min}, fil={_fil_norm:.0f}>={_fil_min})"
+                elif _ma_full_exception:
+                    _cap = SIGNAL_SCORER_PARAMS["no_catalyst_ma_cap"]
+                    _reason = f"M&A exception (best filing={_best_ma_filing_score:.0f}>={_ma_fil_min})"
+                elif _order_large_exception:
+                    _cap = SIGNAL_SCORER_PARAMS["no_catalyst_order_large_cap"]
+                    _reason = f"large order win exception (best order={_best_order_score:.0f}>={_order_large_threshold})"
+                elif _buyback_exception or _ma_stake_exception:
+                    _cap = SIGNAL_SCORER_PARAMS["no_catalyst_buyback_cap"]
+                    _reason = "buyback/stake exception"
                 else:
-                    _cap = SIGNAL_SCORER_PARAMS.get("no_catalyst_score_cap", 39)
-                    _reason = "no catalyst, no strong earnings"
+                    _cap = SIGNAL_SCORER_PARAMS["no_catalyst_score_cap"]
+                    _reason = "no catalyst, no strong earnings, no M&A"
                 if final_score > _cap:
                     logger.info(
                         f"No-catalyst cap applied for {symbol}: "
@@ -188,9 +277,122 @@ class SignalScorer:
                     final_score = float(_cap)
             # ────────────────────────────────────────────────────────────────
 
+            # ── Catalyst floor (generic) ──────────────────────────────────────
+            # Any filing >= catalyst_filing_threshold guarantees at least WATCH score.
+            _best_filing_raw = max(
+                (_fscore(s) for s in _snap),
+                default=0
+            )
+            _catalyst_threshold = SIGNAL_SCORER_PARAMS["catalyst_filing_threshold"]
+            _catalyst_floor = SIGNAL_SCORER_PARAMS["catalyst_score_floor"]
+            _best_filing_category = next(
+                (s.get("filing_category") or "" for s in _snap
+                 if _fscore(s) == _best_filing_raw and _best_filing_raw > 0),
+                ""
+            )
+            if _best_filing_raw >= _catalyst_threshold and final_score < _catalyst_floor:
+                logger.info(
+                    f"Catalyst floor applied for {symbol}: "
+                    f"{final_score:.1f} → {_catalyst_floor} (best filing={_best_filing_raw:.0f})"
+                )
+                final_score = float(_catalyst_floor)
+                _catalyst_floor_applied = True
+            # ────────────────────────────────────────────────────────────────
+
+            # ── Event-specific floors ────────────────────────────────────────
+            # Applied regardless of no_catalyst condition — the event itself is
+            # the catalyst. Each floor guarantees a minimum total score.
+
+            # Full M&A floor (BUY level) — real external deal, not SAST/NewCo
+            _ma_floor = SIGNAL_SCORER_PARAMS["no_catalyst_ma_floor"]
+            if _ma_full_exception and final_score < _ma_floor:
+                logger.info(
+                    f"M&A floor applied for {symbol}: "
+                    f"{final_score:.1f} → {_ma_floor} (best M&A={_best_ma_filing_score:.0f})"
+                )
+                final_score = float(_ma_floor)
+                _ma_floor_applied = True
+
+            # Stake M&A floor (approaching BUY) — minority stake, lower confidence
+            _ma_stake_floor = SIGNAL_SCORER_PARAMS["no_catalyst_ma_stake_floor"]
+            if _ma_stake_exception and not _ma_floor_applied and final_score < _ma_stake_floor:
+                logger.info(
+                    f"Stake M&A floor applied for {symbol}: "
+                    f"{final_score:.1f} → {_ma_stake_floor}"
+                )
+                final_score = float(_ma_stake_floor)
+                _ma_stake_floor_applied = True
+
+            # Buyback floor (low boost — management confidence signal)
+            _buyback_floor = SIGNAL_SCORER_PARAMS["no_catalyst_buyback_floor"]
+            if _buyback_exception and final_score < _buyback_floor:
+                logger.info(
+                    f"Buyback floor applied for {symbol}: "
+                    f"{final_score:.1f} → {_buyback_floor} (best buyback={_best_buyback_score:.0f})"
+                )
+                final_score = float(_buyback_floor)
+                _buyback_floor_applied = True
+
+            # Order win floor (tiered by order value)
+            if _order_large_exception:
+                _order_floor = SIGNAL_SCORER_PARAMS["no_catalyst_order_large_floor"]
+                if final_score < _order_floor:
+                    logger.info(
+                        f"Order win (large) floor applied for {symbol}: "
+                        f"{final_score:.1f} → {_order_floor} (best order={_best_order_score:.0f})"
+                    )
+                    final_score = float(_order_floor)
+                    _order_floor_applied = True
+            elif _order_mid_exception:
+                _order_floor = SIGNAL_SCORER_PARAMS["no_catalyst_order_mid_floor"]
+                if final_score < _order_floor:
+                    logger.info(
+                        f"Order win (mid) floor applied for {symbol}: "
+                        f"{final_score:.1f} → {_order_floor} (best order={_best_order_score:.0f})"
+                    )
+                    final_score = float(_order_floor)
+                    _order_floor_applied = True
+            # ────────────────────────────────────────────────────────────────
+
+            # ── Booster metadata for dashboard highlighting ───────────────────
+            # Records which special scoring conditions fired so the dashboard
+            # can highlight exactly why this stock appeared at the top.
+            _boosters = []
+            if _ma_exception:
+                _boosters.append({
+                    "type": "MA",
+                    "label": (_best_ma_category or "Acquisition / M&A")[:50],
+                    "score": int(_best_ma_filing_score),
+                    "floor": _ma_floor_applied or _ma_stake_floor_applied,
+                })
+            if _earnings_exception:
+                _boosters.append({"type": "earnings", "label": "Strong Earnings"})
+            if _buyback_exception:
+                _boosters.append({
+                    "type": "buyback",
+                    "label": (_best_buyback_category or "Buyback")[:50],
+                    "score": int(_best_buyback_score),
+                    "floor": _buyback_floor_applied,
+                })
+            if _order_large_exception or _order_mid_exception:
+                _boosters.append({
+                    "type": "order_win",
+                    "label": (_best_order_category or "Order Win")[:50],
+                    "score": int(_best_order_score),
+                    "floor": _order_floor_applied,
+                })
+            if _catalyst_floor_applied:
+                _boosters.append({
+                    "type": "catalyst",
+                    "label": (_best_filing_category or "High-value Filing")[:50],
+                    "score": int(_best_filing_raw),
+                })
+            # ─────────────────────────────────────────────────────────────────
+
             scores["total"] = round(final_score, 2)
             scores["errors"] = errors
             scores["snapshot_count"] = len(recent_snapshots)
+            scores["boosters"] = _boosters
             logger.info(f"Signal score calculated for {symbol}: {final_score}/100 "
                         f"(historical adj: {historical.get('net_adjustment', 0):+.1f})"
                         f"{f' [{len(errors)} issues]' if errors else ''}")
@@ -1173,7 +1375,7 @@ class SignalScorer:
         """
         reasons: Dict = {}
         try:
-            snapshots = self.snapshot_model.get_recent(symbol, hours=48)
+            snapshots = self.snapshot_model.get_recent(symbol, hours=336)
             if not snapshots:
                 empty = {k: "No recent data available" for k in
                          ("insider", "financial", "fii", "governance", "filing",
@@ -1401,6 +1603,16 @@ class SignalScorer:
                     order_wins.append(_fs)
             reasons["order_wins"] = order_wins
 
+            # Collect acquisitions / M&A filings de-duped by category
+            acquisitions: list = []
+            _seen_acq_cats: set = set()
+            for _fs in sorted(filing_snaps, key=lambda x: -x["score"]):
+                cat_lower = _fs["category"].lower()
+                if ("acquisition" in cat_lower or "m&a" in cat_lower) and _fs["category"] not in _seen_acq_cats:
+                    _seen_acq_cats.add(_fs["category"])
+                    acquisitions.append(_fs)
+            reasons["acquisitions"] = acquisitions
+
             filing_scores_list = [f["score"] for f in filing_snaps]
             if filing_scores_list:
                 best = max(filing_scores_list)
@@ -1412,10 +1624,13 @@ class SignalScorer:
                 ]
                 for _ow in order_wins[:3]:
                     fil_parts.append(f"Order Win: {_ow['category']} ({_ow['score']:.0f}/100)")
+                for _acq in acquisitions[:3]:
+                    fil_parts.append(f"Acquisition: {_acq['category']} ({_acq['score']:.0f}/100)")
                 reasons["filing"] = "; ".join(fil_parts)
             else:
                 reasons["filing"] = "No significant filings scored in recent data"
                 reasons["order_wins"] = []
+                reasons["acquisitions"] = []
 
             # ── Price Momentum ───────────────────────────────────────────────
             try:
@@ -1502,6 +1717,7 @@ class SignalScorer:
                 reasons.setdefault(k, "Error generating explanation")
             reasons.setdefault("insider_trades", [])
             reasons.setdefault("order_wins", [])
+            reasons.setdefault("acquisitions", [])
 
         return reasons
 
@@ -1528,13 +1744,13 @@ class SignalClassifier:
         if has_no_data:
             return "NO_DATA", "Insufficient data - no recent activity"
         
-        if score > signal_thresholds.get("strong_signal", 85):
+        if score > signal_thresholds["strong_signal"]:
             return "BUY_STRONG", "Strong buy signal"
-        elif score > signal_thresholds.get("buy_signal", 75):
+        elif score > signal_thresholds["buy_signal"]:
             return "BUY", "Buy signal detected"
-        elif score > signal_thresholds.get("hold_signal", 50):
+        elif score > signal_thresholds["hold_signal"]:
             return "HOLD", "Hold - neutral signal"
-        elif score > signal_thresholds.get("watch_signal", 30):
+        elif score > signal_thresholds["watch_signal"]:
             return "WATCH", "Watch carefully"
         else:
             return "SELL", "Sell or avoid"

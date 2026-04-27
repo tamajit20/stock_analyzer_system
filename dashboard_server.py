@@ -221,7 +221,10 @@ sys.path.insert(0, str(BASE_DIR))
 from filing_scorer import classify_filing, calculate_stock_rating
 from analysis.signal_scorer import SignalScorer, SignalClassifier
 from database.models import DatabaseConnection, FinancialResultsModel
-from config import DATABASE_CONFIG, SCORING_WEIGHTS, SIGNAL_THRESHOLDS
+from config import DATABASE_CONFIG, SCORING_WEIGHTS, SIGNAL_THRESHOLDS, DATA_RETENTION_POLICY
+
+# Snapshot retention window driven by config — used in SQL window filters
+_SNAP_DAYS = DATA_RETENTION_POLICY["raw_5min_days"]
 from symbol_lookup import SymbolLookup
 
 # Lazy-loaded SymbolLookup instance for face value lookups
@@ -676,6 +679,7 @@ def get_top_stocks(page: int = 1, per_page: int = 50, search: str = '', days: in
         
         stock_entries = {}
         stock_sources = {}  # symbol -> set of sources
+        stock_boosters = {}  # symbol -> list of {type, label} for booster display
         for row in _rows_to_dicts(cursor):
             sym = row['symbol']
             if sym not in stock_entries:
@@ -692,6 +696,23 @@ def get_top_stocks(page: int = 1, per_page: int = 50, search: str = '', days: in
             src = (row['data_source'] or '').upper()
             if src:
                 stock_sources[sym].add(src)
+            # Collect high-impact filing categories for booster badges
+            cat = (row.get('filing_category') or '').strip()
+            sc = float(row.get('filing_score') or 0)
+            if cat and (sc >= 65 or 'acquisition' in cat.lower() or 'm&a' in cat.lower()
+                        or 'order win' in cat.lower() or 'amalgamation' in cat.lower()):
+                cat_lower = cat.lower()
+                if 'acquisition' in cat_lower or 'm&a' in cat_lower or 'amalgamation' in cat_lower:
+                    btype = 'MA'
+                elif 'order' in cat_lower:
+                    btype = 'order'
+                else:
+                    btype = 'catalyst'
+                # Store best (score, type, label) per category, deduplicated
+                entry = {'type': btype, 'label': cat[:50], 'score': int(sc)}
+                existing = stock_boosters.setdefault(sym, {})
+                if cat not in existing or existing[cat]['score'] < int(sc):
+                    existing[cat] = entry
         
         # Get company names and dates (collect into list immediately)
         cursor.execute(f"""
@@ -787,6 +808,8 @@ def get_top_stocks(page: int = 1, per_page: int = 50, search: str = '', days: in
                 'financial_health_bonus': rating['financial_health_bonus'],
                 'eod_vol_trend_bonus': rating['eod_vol_trend_bonus'],
                 'top_scores': rating['top_scores'],
+                'boosters': sorted(stock_boosters.get(sym, {}).values(),
+                                   key=lambda b: -b.get('score', 0))[:3],
             })
         
         # Sort by rating score descending
@@ -1306,11 +1329,11 @@ def api_signal_scores():
             conn = get_db_connection()
             cursor = conn.cursor()
             # Get all symbols that have recent data
-            cursor.execute("""
+            cursor.execute(f"""
                 SELECT DISTINCT s.symbol, cm.company_name
                 FROM raw_5min_snapshots s
                 LEFT JOIN company_master cm ON s.symbol = cm.symbol
-                WHERE s.fetch_timestamp >= DATEADD(day, -7, GETDATE())
+                WHERE ISNULL(s.pub_date, s.fetch_timestamp) >= DATEADD(DAY, -{_SNAP_DAYS}, GETDATE())
             """)
             symbols = [(row[0], row[1] or '') for row in cursor.fetchall()]
 
@@ -1342,7 +1365,7 @@ def api_signal_scores():
                 cursor.execute("""
                     SELECT symbol, COUNT(DISTINCT filing_category)
                     FROM raw_5min_snapshots
-                    WHERE fetch_timestamp >= DATEADD(DAY, -7, GETDATE())
+                    WHERE ISNULL(pub_date, fetch_timestamp) >= DATEADD(DAY, -7, GETDATE())
                       AND filing_score >= 60
                     GROUP BY symbol
                 """)
@@ -1351,8 +1374,9 @@ def api_signal_scores():
             except Exception:
                 pass
 
-            # Batch-load recent snapshots (48h) for ALL symbols in ONE query
-            # instead of 760+ individual per-symbol queries.
+            # Batch-load recent snapshots (14-day pub_date window) for ALL symbols in ONE query.
+            # Uses pub_date (actual event date) not fetch_timestamp (system artifact) —
+            # consistent with SnapshotModel.get_recent.
             raw_by_symbol: Dict = {}
             cursor.execute("""
                 SELECT symbol, fetch_timestamp, revenue_crores, profit_crores, eps,
@@ -1365,8 +1389,8 @@ def api_signal_scores():
                        regulatory_violations, filing_category, filing_score,
                        pub_date, title, description, link
                 FROM raw_5min_snapshots
-                WHERE fetch_timestamp >= DATEADD(HOUR, -48, GETDATE())
-                ORDER BY symbol, fetch_timestamp DESC
+                WHERE ISNULL(pub_date, fetch_timestamp) >= DATEADD(DAY, -14, GETDATE())
+                ORDER BY symbol, pub_date DESC, fetch_timestamp DESC
             """)
             for r in _rows_to_dicts(cursor):
                 raw_by_symbol.setdefault(r['symbol'], []).append(r)
@@ -1463,6 +1487,8 @@ def api_signal_scores():
                         "has_dividend":       "dividend" in gov_text,
                         "has_buyback":        "buyback" in fil_text,
                         "has_order_win":      "order win" in fil_text or "order" in fil_text,
+                        "has_acquisition":    "acquisition" in fil_text or "m&a" in fil_text,
+                        "has_catalyst":       convergence_by_symbol.get(symbol, 0) > 0,
                         "has_split_bonus":    "split" in fil_text or "bonus" in fil_text,
                         "has_pledge_release": "pledge" in fil_text and "release" in fil_text,
                         "has_pledge":         "pledge" in fil_text and "release" not in fil_text,
@@ -1480,6 +1506,7 @@ def api_signal_scores():
                         "insider": breakdown.get("insider", 0),
                         "financial": breakdown.get("financial", 0),
                         "fii": breakdown.get("fii", 0),
+                        "shareholding": breakdown.get("shareholding", 0),
                         "governance": breakdown.get("governance", 0),
                         "filing": breakdown.get("filing", 0),
                         "price_momentum": breakdown.get("price_momentum", 0),
@@ -1490,6 +1517,7 @@ def api_signal_scores():
                         "convergence_count": convergence_count,
                         "unusual_activity": unusual_activity,
                         "flags": flags,
+                        "boosters": breakdown.get("boosters", []),
                         "errors": breakdown.get("errors", []),
                         "weights": dict(SCORING_WEIGHTS),
                         "reasons": reasons,
@@ -1502,7 +1530,7 @@ def api_signal_scores():
                         "signal_type": "ERROR",
                         "signal_desc": "Scoring failed",
                         "insider": 0, "financial": 0, "fii": 0,
-                        "governance": 0, "filing": 0, "price_momentum": 0,
+                        "shareholding": 0, "governance": 0, "filing": 0, "price_momentum": 0,
                         "historical_adj": 0, "archive_days": 0,
                         "snapshot_count": 0,
                         "score_delta": None, "convergence_count": 0,
@@ -1999,7 +2027,7 @@ def api_sector_summary():
     try:
         conn = get_db_connection()
         cursor = conn.cursor()
-        cursor.execute("""
+        cursor.execute(f"""
             SELECT cm.sector,
                    COUNT(DISTINCT cm.symbol) AS company_count,
                    COUNT(DISTINCT s.symbol) AS active_count,
@@ -2010,7 +2038,7 @@ def api_sector_summary():
             FROM company_master cm
             LEFT JOIN raw_5min_snapshots s
                    ON s.symbol = cm.symbol
-                  AND s.fetch_timestamp >= DATEADD(DAY, -7, GETDATE())
+                  AND ISNULL(s.pub_date, s.fetch_timestamp) >= DATEADD(DAY, -{_SNAP_DAYS}, GETDATE())
             WHERE cm.sector IS NOT NULL AND cm.sector != ''
             GROUP BY cm.sector
             ORDER BY active_count DESC, avg_filing_score DESC
@@ -2095,10 +2123,12 @@ def api_active_signals():
                 'insider':        round(float(bd.get('insider') or 0), 1),
                 'financial':      round(float(bd.get('financial') or 0), 1),
                 'fii':            round(float(bd.get('fii') or 0), 1),
+                'shareholding':   round(float(bd.get('shareholding') or 0), 1),
                 'governance':     round(float(bd.get('governance') or 0), 1),
                 'filing':         round(float(bd.get('filing') or 0), 1),
                 'price_momentum': round(float(bd.get('price_momentum') or 0), 1),
                 'snapshot_count': int(bd.get('snapshot_count') or 0),
+                'boosters':       bd.get('boosters', []),
             })
 
         # EXIT candidates: score dropped >= 15 pts from 30-day peak
@@ -2363,8 +2393,11 @@ def api_company_detail(symbol):
                 'insider':    round(float(bd.get('insider') or 0), 1),
                 'financial':  round(float(bd.get('financial') or 0), 1),
                 'fii':        round(float(bd.get('fii') or 0), 1),
+                'shareholding': round(float(bd.get('shareholding') or 0), 1),
                 'governance': round(float(bd.get('governance') or 0), 1),
                 'filing':     round(float(bd.get('filing') or 0), 1),
+                'price_momentum': round(float(bd.get('price_momentum') or 0), 1),
+                'boosters':   bd.get('boosters', []),
                 'triggers_detail': bd,
             }
         else:

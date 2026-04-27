@@ -73,16 +73,16 @@ for i, symbol in enumerate(symbols):
                 stats["skipped"] += 1
             continue
 
-        if score >= SIGNAL_THRESHOLDS.get("strong_signal", 85):
+        if score >= SIGNAL_THRESHOLDS["strong_signal"]:
             signal_type, prediction, timeline = "STRONG_BUY", "15-25% gain potential", "7-21 days"
             stats["strong_buy"] += 1
-        elif score >= SIGNAL_THRESHOLDS.get("buy_signal", 75):
+        elif score >= SIGNAL_THRESHOLDS["buy_signal"]:
             signal_type, prediction, timeline = "BUY", "5-15% gain potential", "14-30 days"
             stats["buy"] += 1
-        elif score >= SIGNAL_THRESHOLDS.get("hold_signal", 50):
+        elif score >= SIGNAL_THRESHOLDS["hold_signal"]:
             signal_type, prediction, timeline = "HOLD", "Hold position", "30-90 days"
             stats["hold"] += 1
-        elif score >= SIGNAL_THRESHOLDS.get("watch_signal", 30):
+        elif score >= SIGNAL_THRESHOLDS["watch_signal"]:
             signal_type, prediction, timeline = "WATCH", "Monitor for entry", "Watch closely"
             stats["watch"] += 1
         else:
@@ -117,7 +117,7 @@ print(f"signal_history total rows: {cnt['cnt']}")
 
 # Show top BUY signals
 print("\nTop 20 BUY/STRONG_BUY signals:")
-buys = signal_model.get_buy_candidates(min_score=SIGNAL_THRESHOLDS.get("buy_signal", 40), days=1)
+buys = signal_model.get_buy_candidates(min_score=SIGNAL_THRESHOLDS["buy_signal"], days=1)
 import json
 for b in buys[:20]:
     t = json.loads(b['triggers'] or '{}')

@@ -433,11 +433,16 @@ class SnapshotModel:
         return self.db.fetch_one(sql, (symbol,))
 
     def get_recent(self, symbol: str, hours: int = 24) -> List[Dict]:
-        """Get recent snapshots for a symbol"""
+        """Get recent snapshots for a symbol.
+        Filters on pub_date (the actual event/publish date) rather than
+        fetch_timestamp (a system artifact) so filings remain relevant for
+        their full significance window regardless of when they were downloaded.
+        Falls back to fetch_timestamp for rows with no pub_date."""
         sql = """
-        SELECT * FROM raw_5min_snapshots 
-        WHERE symbol = ? AND fetch_timestamp >= DATEADD(HOUR, ?, SYSDATETIME())
-        ORDER BY fetch_timestamp DESC
+        SELECT * FROM raw_5min_snapshots
+        WHERE symbol = ?
+          AND ISNULL(pub_date, fetch_timestamp) >= DATEADD(HOUR, ?, SYSDATETIME())
+        ORDER BY pub_date DESC, fetch_timestamp DESC
         """
         return self.db.fetch_all(sql, (symbol, -hours))
 

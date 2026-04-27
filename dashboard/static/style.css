@@ -1466,7 +1466,9 @@ html, body {
     padding: 0 2px;
 }
 /* Order win row highlight in sub-tables (Top Stocks / Recent Movers) */
-.order-win-row { background: rgba(14,165,233,0.07); }
+.order-win-row   { background: rgba(14,165,233,0.07); }
+/* Acquisition / M&A row highlight */
+.acquisition-row { background: rgba(5,150,105,0.07); }
 
 /* Inline highlight chips shown on the main signal score row */
 .stock-name-cell { font-size: 0.9rem; }
@@ -1492,6 +1494,59 @@ html, body {
 .sh-fin-rev      { background: rgba(16,185,129,0.07);  color: #047857; }
 .sh-filing       { background: rgba(59,130,246,0.12);  color: #2563eb; }
 .sh-order-win    { background: rgba(14,165,233,0.13);  color: #0369a1; }
+.sh-acquisition  { background: rgba(5,150,105,0.13);   color: #059669; }
+.sh-catalyst     { background: rgba(245,158,11,0.15);  color: #f59e0b; }
+
+/* ── Booster badges ────────────────────────────────────────────────────── */
+/* Shown on Signals, Scores, and Trending tabs when a special scoring      */
+/* condition boosted the stock (M&A floor, catalyst floor, earnings+, etc) */
+.booster-badges {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+    margin-top: 4px;
+}
+.booster-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    font-size: 0.68rem;
+    font-weight: 700;
+    padding: 2px 8px;
+    border-radius: 10px;
+    white-space: nowrap;
+    letter-spacing: 0.02em;
+    border: 1px solid transparent;
+    animation: booster-pulse 2.4s ease-in-out infinite;
+}
+@keyframes booster-pulse {
+    0%, 100% { opacity: 1; }
+    50%       { opacity: 0.75; }
+}
+/* M&A / Acquisition */
+.booster-ma {
+    background: rgba(251,191,36,0.18);
+    color: #d97706;
+    border-color: rgba(251,191,36,0.45);
+}
+/* Strong Earnings exception */
+.booster-earnings {
+    background: rgba(16,185,129,0.15);
+    color: #059669;
+    border-color: rgba(16,185,129,0.4);
+}
+/* Catalyst floor (high-value filing lifted score) */
+.booster-catalyst {
+    background: rgba(99,102,241,0.13);
+    color: #6366f1;
+    border-color: rgba(99,102,241,0.38);
+}
+/* Order win */
+.booster-order {
+    background: rgba(14,165,233,0.14);
+    color: #0369a1;
+    border-color: rgba(14,165,233,0.4);
+}
 
 
 @media (max-width: 768px) {

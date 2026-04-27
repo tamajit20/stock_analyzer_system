@@ -13,6 +13,23 @@ from config import LOGGING_CONFIG, LOG_DIR
 _IST = timezone(timedelta(hours=5, minutes=30))
 
 
+def business_days_between(start: datetime, end: datetime) -> int:
+    """Count weekdays (Mon–Fri) between two datetimes, excluding weekends.
+    Used for time-decay calculations so Saturday/Sunday don't age filings."""
+    d1 = start.date() if hasattr(start, 'date') else start
+    d2 = end.date() if hasattr(end, 'date') else end
+    if d1 >= d2:
+        return 0
+    total = (d2 - d1).days
+    full_weeks, rem = divmod(total, 7)
+    bd = full_weeks * 5
+    start_dow = d1.weekday()  # 0=Mon, 6=Sun
+    for i in range(rem):
+        if (start_dow + i) % 7 < 5:
+            bd += 1
+    return bd
+
+
 def setup_logging(name: str = "stock_analyzer") -> logging.Logger:
     """Setup logging configuration"""
     logger = logging.getLogger(name)

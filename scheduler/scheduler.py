@@ -366,10 +366,10 @@ class BackgroundTaskScheduler:
                         continue
 
                     # Determine signal type and human-readable fields
-                    strong_thr = SIGNAL_THRESHOLDS.get("strong_signal", 85)
-                    buy_thr    = SIGNAL_THRESHOLDS.get("buy_signal", 75)
-                    hold_thr   = SIGNAL_THRESHOLDS.get("hold_signal", 50)
-                    watch_thr  = SIGNAL_THRESHOLDS.get("watch_signal", 30)
+                    strong_thr = SIGNAL_THRESHOLDS["strong_signal"]
+                    buy_thr    = SIGNAL_THRESHOLDS["buy_signal"]
+                    hold_thr   = SIGNAL_THRESHOLDS["hold_signal"]
+                    watch_thr  = SIGNAL_THRESHOLDS["watch_signal"]
 
                     if score >= strong_thr:
                         signal_type = "STRONG_BUY"
