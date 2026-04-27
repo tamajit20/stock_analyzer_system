@@ -2129,7 +2129,7 @@ function _renderCdmFilings(symbol, data) {
                         ${e.link ? `<a href="${escapeHtml(e.link)}" target="_blank" rel="noopener noreferrer">${displayText}</a>` : displayText}
                     </div>
                     <div class="cdm-filing-meta">
-                        <span>${escapeHtml(e.fetch_time || e.pub_date || '')}</span>
+                        <span>${escapeHtml(e.pub_date || e.fetch_time || '')}</span>
                         ${e.filing_category ? `<span style="color:#94a3b8">${escapeHtml(e.filing_category)}</span>` : ''}
                         ${e.filing_score ? `<span style="color:${scoreColor}">Score: ${e.filing_score}</span>` : ''}
                         ${e.corporate_action ? `<span style="color:#a78bfa">${escapeHtml(e.corporate_action)}</span>` : ''}
