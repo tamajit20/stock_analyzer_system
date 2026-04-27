@@ -618,6 +618,18 @@ SIGNAL_SCORER_PARAMS = {
     "no_catalyst_order_large_cap": 55,              # raised cap for large order win
     "no_catalyst_order_large_floor": 42,            # large order floor (strong BUY signal)
     "no_catalyst_order_mid_floor": 38,              # 10-100 Cr order floor
+    # SAST Acquisition exception: large outside-buyer SAST filings get a floor (not cap lift)
+    # SAST-Disposal (15) and generic SAST/Takeover (45) are excluded naturally by score threshold.
+    "sast_large_exception_score_min": 88,           # SAST Acquisition >= 100 Cr (score 88+)
+    "sast_mid_exception_score_min": 80,             # SAST Acquisition >= 10 Cr (score 80+)
+    "sast_large_floor": 36,                         # floor for large SAST buy (stake M&A level)
+    "sast_mid_floor": 33,                           # floor for mid SAST buy (modest HOLD-level)
+    # Promoter Pledge Release: debt paydown signals promoter confidence
+    "pledge_release_major_floor": 34,               # Major Release >=20% pledged shares released
+    "pledge_release_standard_floor": 32,            # Standard Release >=5%
+    # Credit rating penalty: soft score deduction — preserves strong insider/FII signals
+    "credit_downgrade_score_penalty": 5,            # subtracted from final_score on downgrade
+    "credit_default_score_penalty": 10,             # subtracted on actual default rating
     # Catalyst floor: if ANY filing reaches this score threshold, guarantee a minimum
     # total_score regardless of other components being flat.
     # Prevents powerful single events from being buried by composite averaging.
@@ -779,7 +791,7 @@ FINANCIAL_RESULTS_SCORES = {
 
 # Director change sub-scores
 DIRECTOR_CHANGE_SCORES = {
-    "open_offer": 60,       # Someone wants to acquire — positive
+    "open_offer": 75,       # Someone wants to acquire via open offer — strong positive catalyst
     "appointment": 42,      # New director — neutral/positive
     "resignation": 25,      # Warning signal — director leaving
     "key_resignation": 15,  # Strong warning — CEO/MD/CFO/Chairman/Independent director leaving

@@ -345,7 +345,7 @@ def _analyze_dividend(content_lower: str, base_score: int, face_value: float = N
 
 def _analyze_director_change(content_lower: str, base_score: int) -> Tuple[str, int]:
     """Detect resignation vs appointment of directors."""
-    if 'open offer' in content_lower:
+    if re.search(r'\bopen\s+offer\b', content_lower):
         return "Director Change - Open Offer", DIRECTOR_CHANGE_SCORES["open_offer"]
     if 'resignation' in content_lower or 'resigned' in content_lower:
         _key_roles = ('independent director', 'chairman', 'ceo', 'chief executive',

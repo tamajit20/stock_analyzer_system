@@ -36,6 +36,8 @@ from config import (
     DATA_WINDOWS,
     ORDER_WIN_SCORES,
     SIGNAL_THRESHOLDS,
+    PLEDGE_SCORES,
+    CREDIT_RATING_SCORES,
 )
 import logging
 
@@ -239,6 +241,85 @@ class SignalScorer:
                  if "order win" in _cat(s) and _fscore(s) == _best_order_score and _best_order_score > 0),
                 "Order Win"
             )
+            # SAST Acquisition exception (large outside-buyer stake purchases)
+            # Only "SAST - Acquisition" qualifies — Disposal (15) and generic (45) excluded by threshold.
+            _sast_large_min = SIGNAL_SCORER_PARAMS["sast_large_exception_score_min"]   # 88 → >=100 Cr
+            _sast_mid_min   = SIGNAL_SCORER_PARAMS["sast_mid_exception_score_min"]     # 80 → >=10 Cr
+            _best_sast_score = max(
+                (_fscore(s) for s in _snap if "sast - acquisition" in _cat(s)),
+                default=0
+            )
+            _sast_large_exception = _best_sast_score >= _sast_large_min
+            _sast_mid_exception   = (_best_sast_score >= _sast_mid_min
+                                     and not _sast_large_exception)
+            _best_sast_category = next(
+                (s.get("filing_category") or "SAST - Acquisition" for s in _snap
+                 if "sast - acquisition" in _cat(s) and _fscore(s) == _best_sast_score and _best_sast_score > 0),
+                "SAST - Acquisition"
+            )
+            # Open Offer exception (treated like full M&A for cap lift)
+            _open_offer_exception = any(
+                "director change - open offer" in _cat(s)
+                for s in _snap
+            )
+            _best_open_offer_category = next(
+                (s.get("filing_category") or "Director Change - Open Offer" for s in _snap
+                 if "director change - open offer" in _cat(s)),
+                "Open Offer"
+            )
+            # Promoter Pledge Release (positive: debt paid down, promoter confidence restored)
+            # Pledge Creation categories excluded by checking "release" keyword only.
+            _pledge_release_major = any(
+                "promoter pledge" in _cat(s) and "major release" in _cat(s)
+                for s in _snap
+            )
+            _pledge_release_standard = any(
+                "promoter pledge" in _cat(s) and "release" in _cat(s)
+                and "major" not in _cat(s)
+                for s in _snap
+            )
+            _pledge_release_exception = _pledge_release_major or _pledge_release_standard
+            _best_pledge_score = max(
+                (_fscore(s) for s in _snap
+                 if "promoter pledge" in _cat(s) and "release" in _cat(s)),
+                default=0
+            )
+            _best_pledge_category = next(
+                (s.get("filing_category") or "Promoter Pledge - Release" for s in _snap
+                 if "promoter pledge" in _cat(s) and "release" in _cat(s)
+                    and _fscore(s) == _best_pledge_score and _best_pledge_score > 0),
+                "Promoter Pledge - Release"
+            )
+            # Credit Rating exceptions
+            _credit_upgrade_exception = any(
+                "credit rating - upgrade" in _cat(s) or "credit rating - positive outlook" in _cat(s)
+                for s in _snap
+            )
+            _best_credit_upgrade_score = max(
+                (_fscore(s) for s in _snap
+                 if "credit rating - upgrade" in _cat(s) or "credit rating - positive outlook" in _cat(s)),
+                default=0
+            )
+            _best_credit_upgrade_category = next(
+                (s.get("filing_category") or "Credit Rating - Upgrade" for s in _snap
+                 if ("credit rating - upgrade" in _cat(s) or "credit rating - positive outlook" in _cat(s))
+                    and _fscore(s) == _best_credit_upgrade_score and _best_credit_upgrade_score > 0),
+                "Credit Rating - Upgrade"
+            )
+            _credit_downgrade_exception = any(
+                "credit rating - downgrade" in _cat(s) or "credit rating - default" in _cat(s)
+                for s in _snap
+            )
+            _credit_negative_outlook = any(
+                "credit rating - negative outlook" in _cat(s) or "credit rating - under watch" in _cat(s)
+                for s in _snap
+            )
+            _best_credit_downgrade_category = next(
+                (s.get("filing_category") or "Credit Rating - Downgrade" for s in _snap
+                 if "credit rating - downgrade" in _cat(s) or "credit rating - default" in _cat(s)
+                    or "credit rating - negative outlook" in _cat(s)),
+                "Credit Rating - Downgrade"
+            )
             # ─────────────────────────────────────────────────────────────────
             _earnings_exception = False
             _catalyst_floor_applied = False
@@ -246,6 +327,24 @@ class SignalScorer:
             _ma_stake_floor_applied = False
             _buyback_floor_applied = False
             _order_floor_applied = False
+            _sast_floor_applied = False
+            _pledge_floor_applied = False
+            _credit_penalty_applied = False
+
+            # ── Credit rating penalty (applied before cap, soft deduction) ────
+            # Downgrade/default reduces score but does not hard-cap —
+            # strong insider or FII signals during a downgrade remain valid.
+            if _credit_downgrade_exception:
+                _penalty = SIGNAL_SCORER_PARAMS["credit_default_score_penalty"] \
+                    if any("credit rating - default" in _cat(s) for s in _snap) \
+                    else SIGNAL_SCORER_PARAMS["credit_downgrade_score_penalty"]
+                logger.info(
+                    f"Credit downgrade penalty for {symbol}: "
+                    f"{final_score:.1f} → {max(0, final_score - _penalty):.1f} (-{_penalty})"
+                )
+                final_score = max(0.0, final_score - _penalty)
+                _credit_penalty_applied = True
+            # ─────────────────────────────────────────────────────────────────
 
             if _no_catalyst:
                 _fin_norm = scores.get("financial", 0)
@@ -257,9 +356,9 @@ class SignalScorer:
                 if _earnings_exception:
                     _cap = SIGNAL_SCORER_PARAMS["no_catalyst_earnings_cap"]
                     _reason = f"earnings exception (fin={_fin_norm:.0f}>={_fin_min}, fil={_fil_norm:.0f}>={_fil_min})"
-                elif _ma_full_exception:
+                elif _ma_full_exception or _open_offer_exception:
                     _cap = SIGNAL_SCORER_PARAMS["no_catalyst_ma_cap"]
-                    _reason = f"M&A exception (best filing={_best_ma_filing_score:.0f}>={_ma_fil_min})"
+                    _reason = f"M&A/open-offer exception (best filing={_best_ma_filing_score:.0f}>={_ma_fil_min})"
                 elif _order_large_exception:
                     _cap = SIGNAL_SCORER_PARAMS["no_catalyst_order_large_cap"]
                     _reason = f"large order win exception (best order={_best_order_score:.0f}>={_order_large_threshold})"
@@ -386,6 +485,37 @@ class SignalScorer:
                     "type": "catalyst",
                     "label": (_best_filing_category or "High-value Filing")[:50],
                     "score": int(_best_filing_raw),
+                })
+            if _sast_large_exception or _sast_mid_exception:
+                _boosters.append({
+                    "type": "sast_acquisition",
+                    "label": (_best_sast_category or "SAST - Acquisition")[:50],
+                    "score": int(_best_sast_score),
+                    "floor": _sast_floor_applied,
+                })
+            if _open_offer_exception:
+                _boosters.append({
+                    "type": "open_offer",
+                    "label": (_best_open_offer_category or "Open Offer")[:50],
+                })
+            if _pledge_release_exception:
+                _boosters.append({
+                    "type": "pledge_release",
+                    "label": (_best_pledge_category or "Promoter Pledge - Release")[:50],
+                    "score": int(_best_pledge_score),
+                    "floor": _pledge_floor_applied,
+                })
+            if _credit_upgrade_exception:
+                _boosters.append({
+                    "type": "credit_upgrade",
+                    "label": (_best_credit_upgrade_category or "Credit Rating - Upgrade")[:50],
+                    "score": int(_best_credit_upgrade_score),
+                })
+            if _credit_downgrade_exception or _credit_negative_outlook:
+                _boosters.append({
+                    "type": "credit_downgrade",
+                    "label": (_best_credit_downgrade_category or "Credit Rating - Downgrade")[:50],
+                    "penalty": True,
                 })
             # ─────────────────────────────────────────────────────────────────
 

@@ -914,15 +914,23 @@ function highlightNumbers(text) {
 function boosterBadgesHtml(boosters) {
     if (!boosters || !boosters.length) return '';
     const typeConfig = {
-        'MA':       { cls: 'booster-ma',       icon: '🏢' },
-        'earnings': { cls: 'booster-earnings',  icon: '📊' },
-        'catalyst': { cls: 'booster-catalyst',  icon: '⚡' },
-        'order':    { cls: 'booster-order',     icon: '📦' },
+        'MA':               { cls: 'booster-ma',          icon: '🏢' },
+        'earnings':         { cls: 'booster-earnings',    icon: '📊' },
+        'catalyst':         { cls: 'booster-catalyst',    icon: '⚡' },
+        'order_win':        { cls: 'booster-order',       icon: '📦' },
+        'buyback':          { cls: 'booster-buyback',     icon: '🔄' },
+        'sast_acquisition': { cls: 'booster-ma',          icon: '🏢' },
+        'open_offer':       { cls: 'booster-ma',          icon: '🏢' },
+        'pledge_release':   { cls: 'booster-pledge',      icon: '🔓' },
+        'credit_upgrade':   { cls: 'booster-credit-up',   icon: '⬆' },
+        'credit_downgrade': { cls: 'booster-penalty',     icon: '⚠' },
     };
     const pills = boosters.map(b => {
+        const isPenalty = b.penalty === true;
         const cfg = typeConfig[b.type] || { cls: 'booster-catalyst', icon: '★' };
         const scoreStr = b.score ? ` · ${b.score}` : '';
-        return `<span class="booster-badge ${cfg.cls}">${cfg.icon} ${escapeHtml(b.label)}${scoreStr}</span>`;
+        const extraCls = isPenalty ? ' booster-is-penalty' : '';
+        return `<span class="booster-badge ${cfg.cls}${extraCls}">${cfg.icon} ${escapeHtml(b.label)}${scoreStr}</span>`;
     });
     return `<div class="booster-badges">${pills.join('')}</div>`;
 }
