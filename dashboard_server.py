@@ -444,6 +444,20 @@ _JOB_META = {
         'description': 'Sends a morning digest of all upcoming corporate events (Board Meetings, Financial Results, Dividends, Analyst Meets) in the next 5 days. On the event day itself, sends a reminder every 3 hours.',
         'healthy_min': 90, 'warning_min': 200,
     },
+    'eod_download': {
+        'name': 'EOD Price Download',
+        'icon': '📉',
+        'schedule': 'Daily at 6:30 PM',
+        'description': 'Downloads the NSE Bhavcopy (end-of-day OHLCV + delivery data) for the current trading day. Upserts ~3,000 rows into eod_prices table. Skips weekends and market holidays automatically.',
+        'healthy_min': 1440, 'warning_min': 2880,
+    },
+    'eod_archival': {
+        'name': 'EOD Price Archival',
+        'icon': '🗄',
+        'schedule': 'Daily at 12:05 AM',
+        'description': 'Moves EOD price rows older than 5 years from eod_prices to eod_prices_history for long-term storage. Keeps the active table lean for fast queries.',
+        'healthy_min': 1440, 'warning_min': 2880,
+    },
 }
 
 def _query_job_last_run(conn, job_id):
@@ -2275,6 +2289,7 @@ def api_job_status():
                     'sync_cycle': 5, 'signal_scoring': 15, 'hourly_healthcheck': 60,
                     'daily_pipeline': 1440, 'weekly_pipeline': 10080, 'weekly_cleanup': 10080,
                     'sector_refresh': 1440, 'quarterly_pipeline': None, 'annual_pipeline': None,
+                    'eod_download': 1440, 'eod_archival': 1440,
                 }
                 delta_min = delta_map.get(job_id)
                 if delta_min:

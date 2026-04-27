@@ -601,21 +601,56 @@ class BackgroundTaskScheduler:
             logger.error("EOD archival failed: %s", e)
 
     def run_eod_download(self, db: DatabaseConnection = None):
-        """Download NSE Bhavcopy EOD prices for today and store into eod_prices table.
-        Runs daily at 6:30 PM IST — NSE publishes Bhavcopy ~6 PM after market close."""
+        """Download NSE Bhavcopy EOD prices for today and any missed trading days.
+        Runs daily at 6:30 PM IST — NSE publishes Bhavcopy ~6 PM after market close.
+        Auto-fills gaps: if the last DB date is more than 1 day ago, catches up all
+        missing weekdays (up to 10 days back) before downloading today."""
         try:
-            logger.info("Starting EOD price download...")
             from download_eod import download_for_date
-            from datetime import date as _date
+            from datetime import date as _date, timedelta as _td
+            from database.models_sqlserver import EodPricesModel
+
+            _db = db or self.db
             today = _now_ist().date()
-            result = download_for_date(today, db or self.db)
-            status = result.get("status")
-            rows = result.get("rows", 0)
-            if status == "ok":
-                logger.info("EOD download complete: %d rows stored for %s", rows, today)
-            else:
-                logger.warning("EOD download for %s: %s (%s)",
-                               today, status, result.get("message", ""))
+
+            # Build list of dates to download: gap-fill + today
+            dates_to_fetch = []
+            try:
+                eod_model = EodPricesModel(_db)
+                latest_str = eod_model.latest_date()
+                if latest_str:
+                    latest = _date.fromisoformat(latest_str)
+                    # Walk forward from day after latest up to today (weekdays only, max 10)
+                    candidate = latest + _td(days=1)
+                    gap_count = 0
+                    while candidate <= today and gap_count < 10:
+                        if candidate.weekday() < 5:  # Mon–Fri
+                            dates_to_fetch.append(candidate)
+                            gap_count += 1
+                        candidate += _td(days=1)
+                else:
+                    dates_to_fetch.append(today)
+            except Exception:
+                dates_to_fetch.append(today)
+
+            if not dates_to_fetch:
+                dates_to_fetch.append(today)
+
+            total_rows = 0
+            for fetch_date in dates_to_fetch:
+                logger.info("EOD download: fetching %s...", fetch_date)
+                result = download_for_date(fetch_date, _db)
+                status = result.get("status")
+                rows = result.get("rows", 0)
+                if status == "ok":
+                    total_rows += rows
+                    logger.info("EOD download complete: %d rows stored for %s", rows, fetch_date)
+                else:
+                    logger.warning("EOD download for %s: %s (%s)",
+                                   fetch_date, status, result.get("message", ""))
+
+            if len(dates_to_fetch) > 1:
+                logger.info("EOD gap-fill complete: %d dates processed, %d total rows", len(dates_to_fetch), total_rows)
         except Exception as e:
             logger.error("EOD download failed: %s", e)
 
