@@ -476,8 +476,21 @@ def classify_filing(title: str, description: str, link: str, content: str = '', 
     # Combine text for matching
     combined = f"{desc_lower} {title_lower}"
     
-    # SAST/Takeover — handle separately with sub-classification
-    if "acquirer" in combined or "sast" in link_lower:
+    # SAST/Takeover — handle separately with sub-classification.
+    # Also catch "acquisition of equity shares" style disclosures which are promoter
+    # own-share purchases (SAST), NOT acquisitions of another company.
+    # Guard: "acquisition of shares in" (with trailing " in ") IS an M&A phrase —
+    # it means acquiring shares IN another company, so exclude it from SAST routing.
+    _is_sast = "acquirer" in combined or "sast" in link_lower
+    if not _is_sast:
+        if "acquisition of equity" in combined:
+            _is_sast = True
+        elif "acquisition of shares" in combined and "acquisition of shares in" not in combined:
+            _is_sast = True
+        # "Acquisition of 50,000 equity shares" — number between "of" and "shares"
+        elif re.search(r'acquisition of [\d,. ]+(?:equity\s+)?shares\b', combined):
+            _is_sast = True
+    if _is_sast:
         return _classify_sast(combined, link_lower, content_lower)
     
     # Initial category matching uses title+description+link ONLY.
@@ -490,10 +503,17 @@ def classify_filing(title: str, description: str, link: str, content: str = '', 
         # Check description/title keywords
         for kw in desc_keywords:
             if kw in combined:
+                # Director Change: sub-classify using title+description (combined) since
+                # content (downloaded file) is absent for most feed entries processed here.
+                # Without this, resignation/appointment detection never fires on live feeds.
+                if category == "Director Change":
+                    return _analyze_director_change(combined + " " + content_lower, score)
                 return _adjust_by_content(category, score, content_lower, face_value)
         # Check link keywords
         for kw in link_keywords:
             if kw in link_lower:
+                if category == "Director Change":
+                    return _analyze_director_change(combined + " " + content_lower, score)
                 return _adjust_by_content(category, score, content_lower, face_value)
     
     # Unclassified — check if there's any meaningful content

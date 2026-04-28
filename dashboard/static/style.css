@@ -1257,6 +1257,25 @@ html, body {
 .signal-sell { background: #ef4444; color: #fff; }
 .signal-error { background: #f3f4f6; color: #6b7280; }
 
+.new-entrant-badge {
+    display: inline-block;
+    background: #00c853;
+    color: #fff;
+    font-size: 0.68em;
+    font-weight: 800;
+    padding: 2px 6px;
+    border-radius: 4px;
+    letter-spacing: 0.6px;
+    text-transform: uppercase;
+    animation: new-entrant-pulse 1.6s ease-in-out infinite;
+    flex-shrink: 0;
+}
+
+@keyframes new-entrant-pulse {
+    0%, 100% { opacity: 1; box-shadow: 0 0 0 0 rgba(0,200,83,0.4); }
+    50%       { opacity: 0.75; box-shadow: 0 0 0 5px rgba(0,200,83,0); }
+}
+
 /* Component Breakdown Bars */
 .component-bars {
     display: flex;
@@ -2530,6 +2549,42 @@ html, body {
     gap: 8px;
     margin-top: 10px;
 }
+
+/* ─── Grouped Filings Layout ─────────────────────────────────────────────── */
+.fg-wrap {
+    padding: 4px 2px;
+}
+.fg-total {
+    font-size: 0.72rem;
+    color: #64748b;
+    padding: 2px 4px 6px 4px;
+}
+.fg-source {
+    margin: 6px 0;
+    border-radius: 4px;
+    overflow: hidden;
+}
+.fg-src-hdr {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 5px 10px;
+}
+.fg-cat-grp {
+    padding: 4px 8px 6px 10px;
+    margin-top: 2px;
+}
+
+/* Source/category header rows in RSS Entries table */
+.fg-tbl-src-hdr td,
+.fg-tbl-cat-hdr td {
+    font-size: 0.78rem;
+}
+.fg-tbl-src-hdr {
+    position: sticky;
+    z-index: 1;
+}
+
 .cdm-legend-item {
     display: flex;
     align-items: center;

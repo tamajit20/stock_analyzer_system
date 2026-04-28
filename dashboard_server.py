@@ -2121,6 +2121,17 @@ def api_active_signals():
         """)
         buy_rows = _rows_to_dicts(cursor)
 
+        # Determine which symbols were already in BUY/STRONG_BUY in the 24h–6day window
+        # (if a symbol was BUY before the last 24 hours, it is NOT a new entrant)
+        cursor.execute("""
+            SELECT DISTINCT symbol
+            FROM signal_history
+            WHERE signal_time < DATEADD(HOUR, -24, SYSDATETIME())
+              AND signal_time >= DATEADD(DAY, -6, SYSDATETIME())
+              AND signal_type IN ('BUY', 'STRONG_BUY')
+        """)
+        prev_buy_symbols = {row[0] for row in cursor.fetchall()}
+
         signals = []
         for r in buy_rows:
             try:
@@ -2143,6 +2154,7 @@ def api_active_signals():
                 'price_momentum': round(float(bd.get('price_momentum') or 0), 1),
                 'snapshot_count': int(bd.get('snapshot_count') or 0),
                 'boosters':       bd.get('boosters', []),
+                'is_new_entrant': r.get('signal_type') in ('BUY', 'STRONG_BUY') and r['symbol'] not in prev_buy_symbols,
             })
 
         # EXIT candidates: score dropped >= 15 pts from 30-day peak

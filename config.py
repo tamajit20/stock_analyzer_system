@@ -671,15 +671,34 @@ FILING_RULES_CONFIG = [
     ("Rumour Verification", 50, ["rumour verification"], []),
     ("Product Recall", 50, ["product recall"], []),
     # Low-Medium Value (30-49)
-    ("Director Change", 40, ["director", "retirement of director", "appointment", "resignation"], []),
-    # M&A / Expansion — must come BEFORE Subsidiary Update to take priority on "wholly owned subsidiary incorporated"
-    ("Acquisition / M&A", 70,
+    # Keywords: "kmp" / "key managerial personnel" catch filings that never use the word "director"
+    # "cessation" = Indian exchange term for a director leaving the board
+    ("Director Change", 48, ["director", "retirement of director", "appointment", "resignation",
+                              "cessation", "kmp", "key managerial personnel"], []),
+    # Subsidiary / Incorporation — must come BEFORE Acquisition / M&A to prevent false M&A tagging
+    # NSE links use "newSubsidiary" / "newCoIncorporation"; BSE uses "incorporation" in description
+    # NOTE: keep keywords specific — avoid bare "incorporat" which grabs M&A filings mentioning
+    # "to be incorporated companies"
+    ("Subsidiary / Incorporation", 45,
      ["new co incorporation", "new company incorporated", "incorporated a new company",
       "incorporation of a new", "wholly owned subsidiary incorporated",
+      "incorporation of a subsidiary", "incorporation of subsidiary"],
+     ["newcoincorporation", "newsubsidiary"]),
+    # M&A / Expansion — genuine acquisitions, JVs, mergers
+    # NOTE: bare "acquisition" is intentionally excluded — it matches SAST own-share purchase
+    # disclosures (e.g. "Acquisition of 50,000 equity shares"). Those are routed to _classify_sast()
+    # by the pre-filter in classify_filing(). Only phrases that unambiguously mean acquiring
+    # ANOTHER company or entering a JV/merger are listed here.
+    # "acquisition including" catches XBRL M&A titles like
+    #   "Acquisition (including agreement to acquire)-XBRL"
+    ("Acquisition / M&A", 70,
+     ["acquisition including", "agreement to acquire", "definitive agreement",
       "joint venture agreement", "jv agreement", "scheme of amalgamation",
       "strategic acquisition", "acquisition of company", "acquire stake",
-      "acquisition of shares in", "acquisition of business"],
-     ["newcoincorporation", "newsubsidiary", "jointventure", "amalgamation"]),
+      "acquisition of stake", "% stake in",
+      "acquisition of shares in", "acquisition of business", "merger agreement",
+      "takeover offer"],
+     ["jointventure", "amalgamation"]),
     ("Subsidiary Update", 35, ["subsidiary", "dissolution", "wholly owned"], []),
     ("Corporate Governance", 35, ["corporate governance"], ["corporate_governance"]),
     ("Voting Results", 35, ["voting", "postal ballot", "resolution"], ["voting"]),
@@ -792,7 +811,7 @@ FINANCIAL_RESULTS_SCORES = {
 # Director change sub-scores
 DIRECTOR_CHANGE_SCORES = {
     "open_offer": 75,       # Someone wants to acquire via open offer — strong positive catalyst
-    "appointment": 42,      # New director — neutral/positive
+    "appointment": 52,      # New director / change — neutral/positive, surfaces in dashboard
     "resignation": 25,      # Warning signal — director leaving
     "key_resignation": 15,  # Strong warning — CEO/MD/CFO/Chairman/Independent director leaving
 }

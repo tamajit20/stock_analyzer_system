@@ -498,39 +498,67 @@ function updateEntriesTable(entries) {
         tbody.innerHTML = '<tr><td colspan="8" class="loading">No data snapshots yet</td></tr>';
         return;
     }
-    tbody.innerHTML = entries.map(e => {
-        const hasDetail = e.title || e.link || e.description;
-        const detailId = 'detail-' + e.id;
-        const isOpen = expandedDetails.has(detailId);
-        const descShort = e.description ? (e.description.length > 30 ? e.description.substring(0, 30) + '...' : e.description) : '';
-        return `
-        <tr class="entry-row ${hasDetail ? 'expandable' : ''}" data-detail="${detailId}" onclick="toggleDetail('${detailId}')">
-            <td class="expand-icon">${hasDetail ? (isOpen ? '&#9660;' : '&#9654;') : ''}</td>
-            <td><span class="symbol-cell cdm-open-cell" data-symbol="${escapeHtml(e.symbol)}" style="cursor:pointer" title="Open details">${escapeHtml(e.symbol)}</span></td>
-            <td class="title-cell cdm-open-cell" data-symbol="${escapeHtml(e.symbol)}" style="cursor:pointer" title="Open details">${escapeHtml(e.title || e.company)}</td>
-            <td>${filingBadge(e.filing_category || 'N/A', e.filing_score || 0)}</td>
-            <td>${sourceBadge(e.source)}</td>
-            <td><small>${escapeHtml(e.source_file || '')}</small></td>
-            <td class="date-cell">${formatDate(e.pub_date || e.fetch_time)}</td>
-            <td class="date-cell">${formatDate(e.created_at)}</td>
-        </tr>
-        ${hasDetail ? `<tr class="detail-row" id="${detailId}" style="display:${isOpen ? 'table-row' : 'none'}">
-            <td colspan="8">
-                <div class="entry-detail">
-                    <div class="detail-field"><span class="detail-label">Symbol:</span> ${escapeHtml(e.symbol)}</div>
-                    <div class="detail-field"><span class="detail-label">Company:</span> ${escapeHtml(e.company || e.title)}</div>
-                    <div class="detail-field"><span class="detail-label">Filing Type:</span> ${filingBadge(e.filing_category || 'N/A', e.filing_score || 0)} <small>(value score: ${e.filing_score || 0}/100)</small></div>
-                    <div class="detail-field"><span class="detail-label">Source:</span> ${sourceBadge(e.source)}${e.source_file ? ` &mdash; <code>${escapeHtml(e.source_file)}</code>` : ''}</div>
-                    ${e.title ? `<div class="detail-field"><span class="detail-label">Title:</span> ${escapeHtml(e.title)}</div>` : ''}
-                    ${e.description ? `<div class="detail-field"><span class="detail-label">Description:</span> ${escapeHtml(e.description)}</div>` : ''}
-                    ${e.link ? `<div class="detail-field"><span class="detail-label">Link:</span> <a href="${escapeHtml(e.link)}" target="_blank" rel="noopener noreferrer">${escapeHtml(e.link)}</a></div>` : ''}
-                    ${e.corporate_action ? `<div class="detail-field"><span class="detail-label">Corporate Action:</span> ${escapeHtml(e.corporate_action)}</div>` : ''}
-                    <div class="detail-field"><span class="detail-label">Pub Date:</span> ${formatDate(e.pub_date || e.fetch_time)}</div>
-                    <div class="detail-field"><span class="detail-label">Created:</span> ${formatDate(e.created_at)}</div>
-                </div>
+
+    // Group entries by source then by category, maintaining expandable row structure
+    const grouped = _fgGroupEntries(entries);
+    let rows = '';
+
+    for (const srcBlock of grouped) {
+        const t = srcBlock.theme;
+        const srcCount = srcBlock.groups.reduce((sum, g) => sum + g.entries.length, 0);
+        // Source section header row
+        rows += `<tr class="fg-tbl-src-hdr" style="background:${t.hdrBg};border-left:4px solid ${t.border}">
+            <td colspan="8" style="padding:5px 10px">
+                <span style="display:inline-block;padding:1px 9px;border-radius:3px;background:${t.badgeBg};color:${t.badgeFg};font-size:0.75rem;font-weight:700;letter-spacing:0.04em;margin-right:8px">${escapeHtml(srcBlock.source)}</span>
+                <span style="font-size:0.78rem;color:#94a3b8">${srcCount} filing${srcCount !== 1 ? 's' : ''}</span>
             </td>
-        </tr>` : ''}`;
-    }).join('');
+        </tr>`;
+
+        for (const grp of srcBlock.groups) {
+            // Category sub-header row
+            rows += `<tr class="fg-tbl-cat-hdr" style="background:#1e293b;border-left:4px solid ${t.border}">
+                <td colspan="8" style="padding:3px 10px 3px 22px">
+                    <span style="font-size:0.84rem;margin-right:5px">${grp.meta.icon}</span>
+                    <span style="font-size:0.74rem;font-weight:700;color:#cbd5e1">${escapeHtml(grp.meta.label)}</span>
+                    <span style="font-size:0.7rem;color:#475569;margin-left:6px">(${grp.entries.length})</span>
+                </td>
+            </tr>`;
+
+            for (const e of grp.entries) {
+                const hasDetail = e.title || e.link || e.description;
+                const detailId = 'detail-' + e.id;
+                const isOpen = expandedDetails.has(detailId);
+                rows += `
+                <tr class="entry-row ${hasDetail ? 'expandable' : ''}" data-detail="${detailId}" onclick="toggleDetail('${detailId}')" style="border-left:4px solid ${t.border}40">
+                    <td class="expand-icon">${hasDetail ? (isOpen ? '&#9660;' : '&#9654;') : ''}</td>
+                    <td><span class="symbol-cell cdm-open-cell" data-symbol="${escapeHtml(e.symbol)}" style="cursor:pointer" title="Open details">${escapeHtml(e.symbol)}</span></td>
+                    <td class="title-cell cdm-open-cell" data-symbol="${escapeHtml(e.symbol)}" style="cursor:pointer" title="Open details">${escapeHtml(e.title || e.company)}</td>
+                    <td>${filingBadge(e.filing_category || 'N/A', e.filing_score || 0)}</td>
+                    <td>${sourceBadge(e.source)}</td>
+                    <td><small>${escapeHtml(e.source_file || '')}</small></td>
+                    <td class="date-cell">${formatDate(e.pub_date || e.fetch_time)}</td>
+                    <td class="date-cell">${formatDate(e.created_at)}</td>
+                </tr>
+                ${hasDetail ? `<tr class="detail-row" id="${detailId}" style="display:${isOpen ? 'table-row' : 'none'}">
+                    <td colspan="8">
+                        <div class="entry-detail">
+                            <div class="detail-field"><span class="detail-label">Symbol:</span> ${escapeHtml(e.symbol)}</div>
+                            <div class="detail-field"><span class="detail-label">Company:</span> ${escapeHtml(e.company || e.title)}</div>
+                            <div class="detail-field"><span class="detail-label">Filing Type:</span> ${filingBadge(e.filing_category || 'N/A', e.filing_score || 0)} <small>(value score: ${e.filing_score || 0}/100)</small></div>
+                            <div class="detail-field"><span class="detail-label">Source:</span> ${sourceBadge(e.source)}${e.source_file ? ` &mdash; <code>${escapeHtml(e.source_file)}</code>` : ''}</div>
+                            ${e.title ? `<div class="detail-field"><span class="detail-label">Title:</span> ${escapeHtml(e.title)}</div>` : ''}
+                            ${e.description ? `<div class="detail-field"><span class="detail-label">Description:</span> ${escapeHtml(e.description)}</div>` : ''}
+                            ${e.link ? `<div class="detail-field"><span class="detail-label">Link:</span> <a href="${escapeHtml(e.link)}" target="_blank" rel="noopener noreferrer">${escapeHtml(e.link)}</a></div>` : ''}
+                            ${e.corporate_action ? `<div class="detail-field"><span class="detail-label">Corporate Action:</span> ${escapeHtml(e.corporate_action)}</div>` : ''}
+                            <div class="detail-field"><span class="detail-label">Pub Date:</span> ${formatDate(e.pub_date || e.fetch_time)}</div>
+                            <div class="detail-field"><span class="detail-label">Created:</span> ${formatDate(e.created_at)}</div>
+                        </div>
+                    </td>
+                </tr>` : ''}`;
+            }
+        }
+    }
+    tbody.innerHTML = rows;
 }
 
 function toggleDetail(id) {
@@ -710,11 +738,7 @@ async function loadRecentMoverEntries(symbol) {
             </div>
             <div class="rb-detail">Top scores: [${topScores}] &nbsp;|&nbsp; Categories: ${catPills}</div>
         </div>` : '';
-        const html = breakdownHtml + `<table class="data-table sub-table">
-            <thead><tr>
-                <th>Category</th><th>Source</th><th>File</th><th>Title</th><th>Description</th><th>Link</th><th>Pub Date</th>
-            </tr></thead>
-            <tbody>${entries.map(_entryRowHtml).join('')}</tbody></table>`;
+        const html = breakdownHtml + _renderGroupedFilings(entries, 'compact');
         container.innerHTML = html;
         stockEntriesCache[symbol] = html;
     } catch (error) {
@@ -742,6 +766,141 @@ function _entryRowHtml(e) {
         <td class="date-cell">${formatDate(e.pub_date || e.fetch_time)}</td>
     </tr>`;
 }
+
+// ─── Grouped Filings Helpers ──────────────────────────────────────────────────
+// Dynamic source color themes: NSE=blue, BSE=amber, others auto-assigned
+const _FG_SOURCE_THEMES = {
+    'NSE': { border: '#38bdf8', bg: '#0c1a2e', badgeBg: '#0369a1', badgeFg: '#fff', hdrBg: '#0f2744' },
+    'BSE': { border: '#fb923c', bg: '#1e140a', badgeBg: '#9a3412', badgeFg: '#fff', hdrBg: '#2d1a08' },
+};
+const _FG_EXTRA_PALETTE = [
+    { border: '#34d399', bg: '#071a12', badgeBg: '#065f46', badgeFg: '#fff', hdrBg: '#0c2a1e' },
+    { border: '#c084fc', bg: '#170d26', badgeBg: '#6b21a8', badgeFg: '#fff', hdrBg: '#22103c' },
+    { border: '#22d3ee', bg: '#061b1e', badgeBg: '#0e7490', badgeFg: '#fff', hdrBg: '#0b272c' },
+    { border: '#f472b6', bg: '#1e0a14', badgeBg: '#9d174d', badgeFg: '#fff', hdrBg: '#2d0f1e' },
+];
+const _fgDynThemes = {};
+let _fgDynIdx = 0;
+
+function _fgSourceTheme(source) {
+    const s = (source || 'OTHER').toUpperCase();
+    if (_FG_SOURCE_THEMES[s]) return _FG_SOURCE_THEMES[s];
+    if (!_fgDynThemes[s]) { _fgDynThemes[s] = _FG_EXTRA_PALETTE[_fgDynIdx++ % _FG_EXTRA_PALETTE.length]; }
+    return _fgDynThemes[s];
+}
+
+// Category groups with priority ordering (high importance first)
+const _FG_CAT_GROUPS = [
+    { key: 'insider',    label: 'Insider Trading',              icon: '👤', priority: 1,  match: /insider.?trad|promoter.?buy/i },
+    { key: 'acq',        label: 'Acquisition / M&A',            icon: '🤝', priority: 2,  match: /acqui|merger|open.?offer|takeover|sast/i },
+    { key: 'financial',  label: 'Financial Results',            icon: '📊', priority: 3,  match: /financial.?result|quarterly|earnings|profit.*loss/i },
+    { key: 'dividend',   label: 'Dividend',                     icon: '💰', priority: 4,  match: /dividend/i },
+    { key: 'order',      label: 'Order Win / Contract',         icon: '📋', priority: 5,  match: /order.?win|work.?order|contract/i },
+    { key: 'pledge',     label: 'Promoter Pledge',              icon: '🔒', priority: 6,  match: /pledge|encumber/i },
+    { key: 'buyback',    label: 'Buyback',                      icon: '🔄', priority: 7,  match: /buyback/i },
+    { key: 'rating',     label: 'Credit Rating',                icon: '⭐', priority: 8,  match: /credit.?rating/i },
+    { key: 'corporate',  label: 'Corporate Action',             icon: '🏢', priority: 9,  match: /split|bonus.?share|rights.?issue|corporate.?action/i },
+    { key: 'subsidiary', label: 'Subsidiary / Incorporation',   icon: '🏗️', priority: 10, match: /subsidiary|incorporat/i },
+    { key: 'annual',     label: 'Annual Report',                icon: '📄', priority: 11, match: /annual.?report/i },
+    { key: 'board',      label: 'Board Meeting',                icon: '🗓', priority: 12, match: /board.?meet|agm|egm/i },
+    { key: 'director',   label: 'Director Change',              icon: '👔', priority: 13, match: /director/i },
+    { key: 'voting',     label: 'Voting Results',               icon: '🗳️', priority: 14, match: /voting.?result/i },
+    { key: 'regulatory', label: 'Regulatory / Compliance',      icon: '⚖️', priority: 15, match: /sebi|regulat|compliance|lodr/i },
+];
+
+function _fgCategoryGroup(filingCategory) {
+    const cat = (filingCategory || '').toLowerCase();
+    for (const g of _FG_CAT_GROUPS) {
+        if (g.match.test(cat)) return g;
+    }
+    return { key: 'other', label: 'Other', icon: '📌', priority: 99 };
+}
+
+// Group entries → [{ source, theme, groups: [{ meta, entries[] }] }]
+function _fgGroupEntries(entries) {
+    const srcMap = {};
+    const srcPriority = { 'NSE': 0, 'BSE': 1 };
+    for (const e of entries) {
+        const src = (e.source || 'OTHER').toUpperCase();
+        if (!srcMap[src]) srcMap[src] = {};
+        const grp = _fgCategoryGroup(e.filing_category);
+        if (!srcMap[src][grp.key]) srcMap[src][grp.key] = { meta: grp, entries: [] };
+        srcMap[src][grp.key].entries.push(e);
+    }
+    return Object.keys(srcMap)
+        .sort((a, b) => ((srcPriority[a] ?? 99) - (srcPriority[b] ?? 99)) || a.localeCompare(b))
+        .map(src => ({
+            source: src,
+            theme: _fgSourceTheme(src),
+            groups: Object.values(srcMap[src]).sort((a, b) => a.meta.priority - b.meta.priority),
+        }));
+}
+
+// Render grouped filings HTML.  mode='card' for popup, 'compact' for expand rows.
+function _renderGroupedFilings(entries, mode) {
+    if (!entries || !entries.length) return '<div class="cdm-no-data">No filings found.</div>';
+    const grouped = _fgGroupEntries(entries);
+    const totalCount = entries.length;
+    let html = `<div class="fg-wrap"><div class="fg-total">Total: <b>${totalCount}</b> filing${totalCount !== 1 ? 's' : ''} across <b>${grouped.length}</b> source${grouped.length !== 1 ? 's' : ''}</div>`;
+
+    for (const srcBlock of grouped) {
+        const t = srcBlock.theme;
+        const srcCount = srcBlock.groups.reduce((sum, g) => sum + g.entries.length, 0);
+        html += `<div class="fg-source" style="border-left:3px solid ${t.border};background:${t.bg};margin:5px 0;border-radius:4px;overflow:hidden">`;
+        html += `<div class="fg-src-hdr" style="display:flex;align-items:center;gap:8px;padding:5px 10px;background:${t.hdrBg}">`;
+        html += `<span style="display:inline-block;padding:2px 9px;border-radius:3px;background:${t.badgeBg};color:${t.badgeFg};font-size:0.75rem;font-weight:700;letter-spacing:0.04em">${escapeHtml(srcBlock.source)}</span>`;
+        html += `<span style="font-size:0.78rem;color:#94a3b8">${srcCount} filing${srcCount !== 1 ? 's' : ''}</span>`;
+        html += `</div>`;
+
+        for (const grp of srcBlock.groups) {
+            html += `<div class="fg-cat-grp" style="padding:4px 8px 6px 10px;margin-top:2px">`;
+            html += `<div style="display:flex;align-items:center;gap:5px;padding:2px 0 4px 0;border-bottom:1px solid #1e293b">`;
+            html += `<span>${grp.meta.icon}</span>`;
+            html += `<span style="font-size:0.76rem;font-weight:700;color:#cbd5e1">${escapeHtml(grp.meta.label)}</span>`;
+            html += `<span style="font-size:0.7rem;color:#475569;margin-left:auto">${grp.entries.length}</span>`;
+            html += `</div>`;
+
+            for (const e of grp.entries) {
+                const scoreColor = (e.filing_score || 0) >= 5 ? '#34d399' : (e.filing_score || 0) >= 2 ? '#f59e0b' : '#64748b';
+                const rawDesc = e.description ? e.description.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim() : '';
+                const displayText = escapeHtml(rawDesc || e.filing_category || e.title || 'Filing');
+                const dateStr = escapeHtml(e.pub_date || e.fetch_time || '');
+                html += `<div style="padding:3px 2px 3px 6px;border-bottom:1px solid #0f172a;display:flex;flex-direction:column;gap:2px">`;
+                if (mode === 'card') {
+                    html += `<div style="font-size:0.8rem;line-height:1.35;color:#e2e8f0">`;
+                    html += e.link
+                        ? `<a href="${escapeHtml(e.link)}" target="_blank" rel="noopener noreferrer" style="color:#60a5fa;text-decoration:none">${displayText}</a>`
+                        : displayText;
+                    html += `</div>`;
+                    html += `<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;font-size:0.7rem;color:#94a3b8">`;
+                    if (dateStr) html += `<span>${dateStr}</span>`;
+                    if (e.filing_category) html += `<span style="color:#64748b">${escapeHtml(e.filing_category)}</span>`;
+                    if (e.filing_score) html += `<span style="color:${scoreColor}">Score:${e.filing_score}</span>`;
+                    if (e.corporate_action) html += `<span style="color:#a78bfa">${escapeHtml(e.corporate_action)}</span>`;
+                    html += `</div>`;
+                } else {
+                    // compact: single line with date prefix
+                    html += `<div style="display:flex;gap:8px;align-items:baseline;flex-wrap:wrap">`;
+                    html += `<span style="font-size:0.68rem;color:#64748b;white-space:nowrap">${dateStr}</span>`;
+                    html += `<span style="font-size:0.78rem;color:#e2e8f0;flex:1;min-width:0">`;
+                    html += e.link
+                        ? `<a href="${escapeHtml(e.link)}" target="_blank" rel="noopener noreferrer" style="color:#60a5fa;text-decoration:none">${displayText}</a>`
+                        : displayText;
+                    html += `</span>`;
+                    if (e.filing_score) html += `<span style="font-size:0.68rem;color:${scoreColor};white-space:nowrap">Score:${e.filing_score}</span>`;
+                    html += `</div>`;
+                }
+                html += `</div>`;
+            }
+            html += `</div>`; // fg-cat-grp
+        }
+        html += `</div>`; // fg-source
+    }
+    html += `</div>`; // fg-wrap
+    return html;
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
 
 async function toggleStockDetail(symbol) {
     const detailId = 'stock-' + symbol;
@@ -797,11 +956,7 @@ async function loadStockEntries(symbol) {
             <div class="rb-detail" style="font-size:0.85em;color:#94a3b8;margin-top:2px">Scores decay by age: &lt;3mo=100%, 3-6mo=75%, 6-12mo=50%, 1-2yr=25%, &gt;2yr=5%</div>
         </div>` : '';
 
-        const html = breakdownHtml + `<table class="data-table sub-table">
-            <thead><tr>
-                <th>Category</th><th>Source</th><th>File</th><th>Title</th><th>Description</th><th>Link</th><th>Pub Date</th>
-            </tr></thead>
-            <tbody>${entries.map(_entryRowHtml).join('')}</tbody></table>`;
+        const html = breakdownHtml + _renderGroupedFilings(entries, 'compact');
         container.innerHTML = html;
         stockEntriesCache[symbol] = html;
     } catch (error) {
@@ -1470,10 +1625,12 @@ function asSignalCard(s) {
     const tlHtml   = s.timeline   ? `<div class="as-timeline">${escapeHtml(s.timeline)}</div>` : '';
     const scoreColor = s.score >= 22 ? '#059669' : s.score >= 18 ? '#10b981' : s.score >= 12 ? '#92400e' : '#374151';
     const boosterHtml = boosterBadgesHtml(s.boosters || []);
+    const newBadge = s.is_new_entrant ? '<span class="new-entrant-badge">NEW</span>' : '';
 
     return `<div class="as-card as-clickable" onclick="openCompanyDetailModal('${escapeHtml(s.symbol)}')">
         <div class="as-card-header">
             <span class="as-symbol">${escapeHtml(s.symbol)}</span>
+            ${newBadge}
             <span class="signal-type-badge ${typeCls}">${escapeHtml(s.signal_type.replace('_',' '))}</span>
         </div>
         ${boosterHtml}
@@ -2119,23 +2276,7 @@ function _renderCdmFilings(symbol, data) {
                 el.innerHTML = '<div class="cdm-no-data">No filings found for this symbol.</div>';
                 return;
             }
-            el.innerHTML = `<div class="cdm-section-title">Recent Filings (${entries.length})</div>
-            <div>${entries.map(e => {
-                const scoreColor = e.filing_score >= 5 ? '#34d399' : e.filing_score >= 2 ? '#f59e0b' : '#64748b';
-                const rawDesc = e.description ? e.description.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim() : '';
-                const displayText = escapeHtml(rawDesc || e.filing_category || e.title || 'Filing');
-                return `<div class="cdm-filing-item">
-                    <div class="cdm-filing-title">
-                        ${e.link ? `<a href="${escapeHtml(e.link)}" target="_blank" rel="noopener noreferrer">${displayText}</a>` : displayText}
-                    </div>
-                    <div class="cdm-filing-meta">
-                        <span>${escapeHtml(e.pub_date || e.fetch_time || '')}</span>
-                        ${e.filing_category ? `<span style="color:#94a3b8">${escapeHtml(e.filing_category)}</span>` : ''}
-                        ${e.filing_score ? `<span style="color:${scoreColor}">Score: ${e.filing_score}</span>` : ''}
-                        ${e.corporate_action ? `<span style="color:#a78bfa">${escapeHtml(e.corporate_action)}</span>` : ''}
-                    </div>
-                </div>`;
-            }).join('')}</div>`;
+            el.innerHTML = _renderGroupedFilings(entries, 'card');
         })
         .catch(() => {
             el.innerHTML = '<div class="cdm-no-data">Could not load filings.</div>';

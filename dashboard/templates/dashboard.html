@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Stock Analyzer - Dashboard</title>
     <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='6' fill='%231e40af'/><polyline points='4,24 10,14 16,18 22,8 28,12' fill='none' stroke='white' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'/></svg>">
-    <link rel="stylesheet" href="{{ url_for('static',filename='style.css') }}?v=19">
+    <link rel="stylesheet" href="{{ url_for('static',filename='style.css') }}?v=21">
 </head>
 <body>
     <!-- Toast Notification Container -->
@@ -477,6 +477,8 @@
                     <button class="filter-chip act-cat-chip" data-cat="Stock Split/Bonus">Split/Bonus</button>
                     <button class="filter-chip act-cat-chip" data-cat="Financial Results">Financials</button>
                     <button class="filter-chip act-cat-chip" data-cat="Promoter Pledge">Pledge</button>
+                    <button class="filter-chip act-cat-chip" data-cat="Director Change">Director Change</button>
+                    <button class="filter-chip act-cat-chip" data-cat="Acquisition / M&amp;A">Acquisition</button>
                     <button class="filter-chip act-cat-chip" data-cat="FII">FII Activity</button>
                 </div>
 
@@ -751,7 +753,7 @@
     </div>
 
     <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script>
-    <script src="{{ url_for('static', filename='dashboard.js') }}?v=34"></script>
+    <script src="{{ url_for('static', filename='dashboard.js') }}?v=38"></script>
     <script src="{{ url_for('static', filename='notifications.js') }}?v=7"></script>
 </body>
 </html>

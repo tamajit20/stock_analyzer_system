@@ -454,6 +454,60 @@ class BackgroundTaskScheduler:
             except Exception as exit_err:
                 logger.warning(f"Exit notification step failed: {exit_err}")
 
+            # ── Phase 4: New BUY/STRONG_BUY entrant notifications ────────────
+            # Fires once per day per symbol when it crosses into BUY/STRONG_BUY
+            # having not been there in the last 5 days. Surfaces in Alerts tab.
+            try:
+                new_entrants = active_db.fetch_all("""
+                    SELECT t.symbol, t.signal_type,
+                           CAST(t.signal_score AS FLOAT) AS score
+                    FROM signal_history t
+                    WHERE CAST(t.signal_time AS DATE) = CAST(GETDATE() AS DATE)
+                      AND t.signal_type IN ('BUY', 'STRONG_BUY')
+                      AND NOT EXISTS (
+                          SELECT 1 FROM signal_history prev
+                          WHERE prev.symbol = t.symbol
+                            AND CAST(prev.signal_time AS DATE) >= DATEADD(DAY, -5, CAST(GETDATE() AS DATE))
+                            AND CAST(prev.signal_time AS DATE) < CAST(GETDATE() AS DATE)
+                            AND prev.signal_type IN ('BUY', 'STRONG_BUY')
+                      )
+                      AND NOT EXISTS (
+                          SELECT 1 FROM notification_history n
+                          WHERE (n.title = 'NEW BUY: ' + t.symbol
+                              OR n.title = 'STRONG BUY: ' + t.symbol)
+                            AND CAST(n.created_at AS DATE) = CAST(GETDATE() AS DATE)
+                      )
+                """)
+
+                new_entry_count = 0
+                for row in new_entrants:
+                    sym      = row['symbol']
+                    sig_type = row['signal_type']
+                    score    = round(float(row.get('score') or 0), 1)
+                    if sig_type == 'STRONG_BUY':
+                        title = f"STRONG BUY: {sym}"
+                        msg   = (f"Entered STRONG BUY tier (score: {score}). "
+                                 f"Not in BUY/STRONG_BUY in last 5 days.")
+                    else:
+                        title = f"NEW BUY: {sym}"
+                        msg   = (f"Entered BUY tier (score: {score}). "
+                                 f"Not in BUY/STRONG_BUY in last 5 days.")
+                    active_db.execute(
+                        "INSERT INTO notification_history (title, message, notif_type) "
+                        "VALUES (?, ?, ?)",
+                        (title, msg, 'signal')
+                    )
+                    active_db.commit()
+                    new_entry_count += 1
+
+                if new_entry_count:
+                    logger.info(
+                        f"New BUY entrants: {new_entry_count} notifications "
+                        f"({len(new_entrants)} candidates)"
+                    )
+            except Exception as ne_err:
+                logger.warning(f"New BUY entrant notification step failed: {ne_err}")
+
         except Exception as e:
             logger.error(f"Signal scoring pipeline failed: {e}")
 
