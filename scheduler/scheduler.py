@@ -249,7 +249,7 @@ class BackgroundTaskScheduler:
         # EOD price download - daily at 6:30 PM IST (NSE Bhavcopy is published ~6 PM)
         self.scheduler.add_job(
             lambda: self._timed_job('eod_download', self.run_eod_download),
-            trigger=CronTrigger(hour=18, minute=30),
+            trigger=CronTrigger(hour=18, minute=30, timezone=_IST),
             id="eod_download",
             name="Daily EOD Price Download (NSE Bhavcopy)",
         )
@@ -261,7 +261,7 @@ class BackgroundTaskScheduler:
         # EOD archival - daily at midnight (move >5yr data to eod_prices_history)
         self.scheduler.add_job(
             lambda: self._timed_job('eod_archival', self.run_eod_archival),
-            trigger=CronTrigger(hour=0, minute=5),
+            trigger=CronTrigger(hour=0, minute=5, timezone=_IST),
             id="eod_archival",
             name="Nightly EOD Archive (>5yr to history)",
         )
@@ -270,7 +270,7 @@ class BackgroundTaskScheduler:
         self.scheduler.add_job(
             lambda: self._timed_job('upcoming_events_alert',
                                     lambda db=None: self.run_upcoming_events_alerts(db=db, mode='daily_noon')),
-            trigger=CronTrigger(hour=12, minute=0),
+            trigger=CronTrigger(hour=12, minute=0, timezone=_IST),
             id="upcoming_events_noon",
             name="Upcoming Events Noon Digest (12 PM)",
         )
@@ -279,7 +279,7 @@ class BackgroundTaskScheduler:
         self.scheduler.add_job(
             lambda: self._timed_job('upcoming_events_alert',
                                     lambda db=None: self.run_upcoming_events_alerts(db=db, mode='day_before')),
-            trigger=CronTrigger(hour=9, minute=0),
+            trigger=CronTrigger(hour=9, minute=0, timezone=_IST),
             id="upcoming_events_day_before_am",
             name="Upcoming Events Day-Before Morning (9 AM)",
         )
@@ -288,7 +288,7 @@ class BackgroundTaskScheduler:
         self.scheduler.add_job(
             lambda: self._timed_job('upcoming_events_alert',
                                     lambda db=None: self.run_upcoming_events_alerts(db=db, mode='day_before')),
-            trigger=CronTrigger(hour=18, minute=0),
+            trigger=CronTrigger(hour=18, minute=0, timezone=_IST),
             id="upcoming_events_day_before_pm",
             name="Upcoming Events Day-Before Evening (6 PM)",
         )
@@ -297,7 +297,7 @@ class BackgroundTaskScheduler:
         self.scheduler.add_job(
             lambda: self._timed_job('upcoming_events_alert',
                                     lambda db=None: self.run_upcoming_events_alerts(db=db, mode='event_day')),
-            trigger=CronTrigger(hour=9, minute=5),
+            trigger=CronTrigger(hour=9, minute=5, timezone=_IST),
             id="upcoming_events_event_day_am",
             name="Upcoming Events Event-Day Morning (9:05 AM)",
         )
@@ -306,7 +306,7 @@ class BackgroundTaskScheduler:
         self.scheduler.add_job(
             lambda: self._timed_job('upcoming_events_proximity',
                                     lambda db=None: self.run_upcoming_events_proximity_alerts(db=db)),
-            trigger=CronTrigger(hour='9,10,11,12,13,14,15,16,17,18,19,20,21', minute=10),
+            trigger=CronTrigger(hour='9,10,11,12,13,14,15,16,17,18,19,20,21', minute=10, timezone=_IST),
             id="upcoming_events_proximity",
             name="Upcoming Events Proximity Alert (hourly, last 3h before event)",
         )

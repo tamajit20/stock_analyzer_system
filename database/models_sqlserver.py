@@ -124,6 +124,7 @@ class SQLServerConnection:
                 f"UID={self.username};"
                 f"PWD={self.password};"
                 f"TrustServerCertificate=yes;"
+                f"MARS_Connection=Yes;"
             )
         else:
             # Windows authentication (used on local Windows machine)
@@ -133,6 +134,7 @@ class SQLServerConnection:
                 f"DATABASE={self.database};"
                 f"Trusted_Connection=yes;"
                 f"TrustServerCertificate=yes;"
+                f"MARS_Connection=Yes;"
             )
         logger.info(f"Connection string: DRIVER={driver};SERVER={self.server};DATABASE={self.database};Auth={'SQL' if self.username else 'Windows'}")
         return self.connection_string
@@ -1432,7 +1434,9 @@ class EodPricesModel:
 
     def upsert(self, rows: list) -> int:
         """Bulk upsert a list of row dicts.  Returns number of rows processed."""
+        _BATCH = 200  # commit every N rows to limit data loss if a rollback is needed
         inserted = 0
+        pending = 0
         for r in rows:
             try:
                 self.db.execute("""
@@ -1467,10 +1471,21 @@ class EodPricesModel:
                     r.get('week52_high'), r.get('week52_low'),
                 ))
                 inserted += 1
+                pending += 1
+                if pending >= _BATCH:
+                    self.db.commit()
+                    pending = 0
             except Exception as e:
                 logger.debug("EodPricesModel.upsert row failed (%s %s): %s",
                              r.get('symbol'), r.get('trade_date'), e)
-        if inserted:
+                # Rollback to clear any doomed transaction state (e.g. error 3971)
+                # so subsequent rows can proceed in a fresh transaction.
+                try:
+                    self.db.rollback()
+                except Exception:
+                    pass
+                pending = 0
+        if pending > 0:
             self.db.commit()
         return inserted
 

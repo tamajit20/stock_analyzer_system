@@ -440,9 +440,9 @@ _JOB_META = {
     'upcoming_events_alert': {
         'name': 'Upcoming Events Alert',
         'icon': '📅',
-        'schedule': 'Daily 9 AM (digest) + 12 PM / 3 PM / 6 PM (reminders on event day)',
+        'schedule': 'Daily 9 AM (digest) + 12 PM / 6 PM (reminders on event day)',
         'description': 'Sends a morning digest of all upcoming corporate events (Board Meetings, Financial Results, Dividends, Analyst Meets) in the next 5 days. On the event day itself, sends a reminder every 3 hours.',
-        'healthy_min': 90, 'warning_min': 200,
+        'healthy_min': 960, 'warning_min': 1440,
     },
     'eod_download': {
         'name': 'EOD Price Download',
