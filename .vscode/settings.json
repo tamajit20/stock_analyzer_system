@@ -48,9 +48,15 @@
             "approve": true,
             "matchCommandLine": true
         },
-        "/^\\.\\\\venv\\\\Scripts\\\\python\\.exe -c \"import pdfplumber; print\\('pdfplumber ok'\\)\" 2>&1; \\.\\\\venv\\\\Scripts\\\\python\\.exe -c \"import fitz; print\\('fitz ok'\\)\" 2>&1; \\.\\\\venv\\\\Scripts\\\\python\\.exe -c \"import pypdf; print\\('pypdf ok'\\)\" 2>&1; \\.\\\\venv\\\\Scripts\\\\python\\.exe -c \"import PyPDF2; print\\('PyPDF2 ok'\\)\" 2>&1$/": {
-            "approve": true,
-            "matchCommandLine": true
-        }
+      "/^\\.\\\\venv\\\\Scripts\\\\python\\.exe -c \"import pdfplumber; print\\('pdfplumber ok'\\)\" 2>&1; \\.\\\\venv\\\\Scripts\\\\python\\.exe -c \"import fitz; print\\('fitz ok'\\)\" 2>&1; \\.\\\\venv\\\\Scripts\\\\python\\.exe -c \"import pypdf; print\\('pypdf ok'\\)\" 2>&1; \\.\\\\venv\\\\Scripts\\\\python\\.exe -c \"import PyPDF2; print\\('PyPDF2 ok'\\)\" 2>&1$/": {
+        "approve": true,
+        "matchCommandLine": true
+      },
+      {
+         "approve": true,
+         "matchCommandLine": true
+      },
+      "score:3": true,
+      "title": true
     }
 }
