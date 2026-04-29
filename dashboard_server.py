@@ -2132,8 +2132,20 @@ def api_active_signals():
         """)
         prev_buy_symbols = {row[0] for row in cursor.fetchall()}
 
+        # Filing freshness gate: only BUY/STRONG_BUY symbols with a qualifying
+        # filing in raw_5min_snapshots within the last 2 days are shown
+        cursor.execute("""
+            SELECT DISTINCT symbol
+            FROM raw_5min_snapshots
+            WHERE ISNULL(pub_date, fetch_timestamp) >= DATEADD(DAY, -2, SYSDATETIME())
+              AND filing_score > 0
+        """)
+        fresh_filing_symbols = {row[0] for row in cursor.fetchall()}
+
         signals = []
         for r in buy_rows:
+            if r.get('signal_type') in ('BUY', 'STRONG_BUY') and r['symbol'] not in fresh_filing_symbols:
+                continue
             try:
                 bd = _json.loads(r.get('triggers') or '{}')
             except Exception:
@@ -2189,6 +2201,9 @@ def api_active_signals():
             'drop':        round(float(r.get('score_drop') or 0), 1),
             'signal_time': _fmt_ist(r.get('signal_time')),
         } for r in exit_rows]
+
+        # Sort: new entrants first (score desc), then rest (score desc)
+        signals.sort(key=lambda s: (0 if s['is_new_entrant'] else 1, -s['score']))
 
         type_counts = {}
         for s in signals:
