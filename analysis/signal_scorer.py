@@ -1003,14 +1003,14 @@ class SignalScorer:
 
         # --- Dividend scoring as % of face value (de-duped: take MAX across all snapshots) ---
         # BSE and NSE both file the same dividend; take the highest parsed amount to avoid
-        # counting it twice. Exclude boolean flag entries (dividend_announced == 1 exactly,
+        # counting it twice. Exclude boolean flag entries (dividend_announced == -1 exactly,
         # set by PIBM/AGM XBRL with no extracted amount) but include genuine sub-₹1 amounts.
         all_div_values = [
             float(s["dividend_announced"])
             for s in snapshots
             if s.get("dividend_announced")
             and float(s["dividend_announced"]) > 0
-            and float(s["dividend_announced"]) != 1.0
+            and float(s["dividend_announced"]) != -1.0
         ]
         best_dividend = max(all_div_values) if all_div_values else 0
 
@@ -1659,7 +1659,7 @@ class SignalScorer:
             brsr = float(latest.get("brsr_score") or 0)
             # De-dupe dividend: take MAX across all snapshots (BSE+NSE both file same dividend)
             all_divs = [float(s["dividend_announced"]) for s in snapshots
-                        if s.get("dividend_announced") and float(s["dividend_announced"]) > 1]
+                        if s.get("dividend_announced") and float(s["dividend_announced"]) > 0]
             div = max(all_divs) if all_divs else 0
             rpt_cr = float(latest.get("related_party_transactions") or 0) / 1_00_00_000
             violations = int(latest.get("regulatory_violations") or 0)

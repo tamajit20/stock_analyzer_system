@@ -826,6 +826,17 @@ def get_top_stocks(page: int = 1, per_page: int = 50, search: str = '', days: in
                                    key=lambda b: -b.get('score', 0))[:3],
             })
         
+        # Filing freshness gate: only include stocks with a qualifying filing
+        # (filing_score > 0) within the last 2 days — same gate used in Signals tab.
+        cursor.execute("""
+            SELECT DISTINCT symbol
+            FROM raw_5min_snapshots
+            WHERE ISNULL(pub_date, fetch_timestamp) >= DATEADD(DAY, -2, GETDATE())
+              AND filing_score > 0
+        """)
+        fresh_filing_symbols = {row[0] for row in cursor.fetchall()}
+        stocks = [s for s in stocks if s['symbol'] in fresh_filing_symbols]
+
         # Sort by rating score descending
         stocks.sort(key=lambda x: -x['rating_score'])
         
@@ -1351,6 +1362,17 @@ def api_signal_scores():
             """)
             symbols = [(row[0], row[1] or '') for row in cursor.fetchall()]
 
+            # Filing freshness gate: only score symbols with a qualifying filing
+            # (filing_score > 0) within the last 2 days — same gate used in Signals tab.
+            cursor.execute("""
+                SELECT DISTINCT symbol
+                FROM raw_5min_snapshots
+                WHERE ISNULL(pub_date, fetch_timestamp) >= DATEADD(DAY, -2, GETDATE())
+                  AND filing_score > 0
+            """)
+            fresh_filing_symbols = {row[0] for row in cursor.fetchall()}
+            symbols = [(sym, name) for sym, name in symbols if sym in fresh_filing_symbols]
+
             if not symbols:
                 conn.close()
                 return jsonify({'data': [], 'total': 0, 'page': page, 'per_page': per_page, 'total_pages': 0})
@@ -1697,7 +1719,7 @@ def api_action_feed():
                     'source_tier': 'raw',
                     'link': r.get('link') or '',
                     'corporate_action': r.get('corporate_action') or '',
-                    'dividend': r.get('dividend_announced') or '',
+                    'dividend': r.get('dividend_announced') if r.get('dividend_announced') and float(r.get('dividend_announced') or 0) != -1.0 else '',
                     'dividend_ex_date': _fmt_ist(r.get('dividend_ex_date')) if r.get('dividend_ex_date') else '',
                     'value': score,
                 }
@@ -1728,8 +1750,10 @@ def api_action_feed():
                 div_amt = r.get('dividend_announced')
                 ex_date = r.get('dividend_ex_date')
                 ex_str = _fmt_ist(ex_date) if ex_date else ''
-                if div_amt is not None:
-                    amt_f = float(div_amt)
+                # dividend_announced=-1 is a boolean flag ("dividend mentioned, amount unknown")
+                real_amt = div_amt if div_amt is not None and float(div_amt) != -1.0 else None
+                if real_amt is not None:
+                    amt_f = float(real_amt)
                     detail = f"\u20b9{amt_f:.2f}/share declared"
                     if ex_str:
                         detail += f" | Ex-date: {ex_str}"
@@ -1753,7 +1777,7 @@ def api_action_feed():
                 'source_tier': 'raw',
                 'link': r.get('link') or '',
                 'corporate_action': r.get('corporate_action') or '',
-                'dividend': r.get('dividend_announced') or '',
+                'dividend': r.get('dividend_announced') if r.get('dividend_announced') and float(r.get('dividend_announced') or 0) != 1.0 else '',
                 'dividend_ex_date': _fmt_ist(r.get('dividend_ex_date')) if r.get('dividend_ex_date') else '',
             })
 
@@ -1992,7 +2016,7 @@ def api_dividend_calendar():
             events.append({
                 'symbol': r['symbol'],
                 'company_name': r['company_name'] or r['symbol'],
-                'amount': r.get('dividend_announced') or '',
+                'amount': r.get('dividend_announced') if r.get('dividend_announced') and float(r.get('dividend_announced') or 0) != -1.0 else '',
                 'ex_date': _fmt_ist(ex_date),
                 'ex_date_raw': ex_date.isoformat() if ex_date else '',
                 'days_to': days_to,

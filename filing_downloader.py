@@ -871,7 +871,7 @@ def parse_board_meeting_xbrl(url: str) -> Optional[dict]:
     actions = []
     for agenda in agendas:
         if 'dividend' in agenda:
-            result['dividend_announced'] = 1
+            result['dividend_announced'] = -1
             actions.append('Dividend')
         if 'fund raising' in agenda or 'fund-raising' in agenda:
             actions.append('Fund Raising')
@@ -1367,7 +1367,7 @@ def parse_shareholders_meeting_xbrl(url: str) -> Optional[dict]:
 
     full_text = ' '.join(agenda_text)
     if 'dividend' in full_text:
-        result['dividend_announced'] = 1
+        result['dividend_announced'] = -1
         actions.append('Dividend')
     if 'bonus' in full_text:
         actions.append('Bonus')
@@ -1417,7 +1417,7 @@ def parse_outcome_xbrl(url: str) -> Optional[dict]:
         event_key = f'{prefix}EventOfBoardMeeting'
         event = fields.get(event_key, '').lower()
         if 'dividend' in event:
-            result['dividend_announced'] = 1  # presence flag; updated to actual rate below if found
+            result['dividend_announced'] = -1  # presence flag; updated to actual rate below if found
             # Determine interim vs final
             div_type = ''
             for t in ('Interim', 'Final', 'Special'):
@@ -1433,7 +1433,14 @@ def parse_outcome_xbrl(url: str) -> Optional[dict]:
                 try:
                     result['dividend_announced'] = float(div_rate)
                 except (ValueError, TypeError):
-                    pass  # keep 1 as fallback flag
+                    # div_rate is a text description (e.g. "Re. 0.57 per Equity Share...")
+                    # Try to extract the numeric amount using regex
+                    _m = re.search(r'(?:rs\.?|re\.?|₹)\s*([\d,.]+)\s*(?:per|/)', div_rate.lower())
+                    if _m:
+                        try:
+                            result['dividend_announced'] = float(_m.group(1).replace(',', ''))
+                        except (ValueError, TypeError):
+                            pass  # keep -1 as fallback flag
             actions.append(label)
         elif 'bonus' in event:
             ratio = fields.get('BonusRatio', fields.get('RatioOfBonusShares', ''))
