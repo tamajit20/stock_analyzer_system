@@ -129,7 +129,7 @@ def _build_dividend_events(rows: List[dict]) -> List[dict]:
                 existing_amt = best_event.get('amount')
                 # Override the existing amount if it was a flag (1.0) and we now have
                 # a real rate, or if the existing amount is None.
-                if existing_amt is None or (existing_amt == 1.0 and float(amount) != 1.0):
+                if existing_amt is None or (existing_amt == -1.0 and float(amount) != -1.0):
                     best_event['amount'] = float(amount)
             if amount is not None and isinstance(fetch_ts, datetime):
                 best_event['amount_ts'] = fetch_ts
@@ -158,7 +158,13 @@ def _build_dividend_events(rows: List[dict]) -> List[dict]:
         # If the corporate_action label encodes the real rate (e.g. "Final Dividend @Rs4.25")
         # but the stored amount is the presence-flag 1, extract the real rate from the label.
         stored_amount = float(amount) if amount is not None else None
-        if stored_amount == 1.0 and corporate_action:
+        is_sentinel = stored_amount == -1.0  # PIBM flag: dividend mentioned, amount unknown
+        if is_sentinel:
+            stored_amount = None
+        # Skip rows with no useful dividend data at all (not sentinel, no amount, no ex_date)
+        if stored_amount is None and not is_sentinel and not ex_date:
+            continue
+        if stored_amount is None and corporate_action:
             _ca_m = re.search(r'@Rs\s*([\d.]+)', corporate_action)
             if _ca_m:
                 try:
@@ -1777,7 +1783,7 @@ def api_action_feed():
                 'source_tier': 'raw',
                 'link': r.get('link') or '',
                 'corporate_action': r.get('corporate_action') or '',
-                'dividend': r.get('dividend_announced') if r.get('dividend_announced') and float(r.get('dividend_announced') or 0) != 1.0 else '',
+                'dividend': r.get('dividend_announced') if r.get('dividend_announced') and float(r.get('dividend_announced') or 0) != -1.0 else '',
                 'dividend_ex_date': _fmt_ist(r.get('dividend_ex_date')) if r.get('dividend_ex_date') else '',
             })
 

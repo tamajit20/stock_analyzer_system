@@ -2253,7 +2253,7 @@ function _renderCdmDividends(symbol, data) {
                     <div>${escapeHtml(r.title || '')}</div>
                     ${r.corporate_action ? `<div class="cdm-inline-subnote">${escapeHtml(r.corporate_action)}</div>` : ''}
                 </td>
-                <td class="cdm-num">${r.amount ? '₹' + _cdmFmt(r.amount, 2) : '—'}</td>
+                <td class="cdm-num">${(r.amount && r.amount > 0) ? '₹' + _cdmFmt(r.amount, 2) : '—'}</td>
                 <td>
                     <div>${escapeHtml(r.ex_date || '—')}</div>
                     ${r.ex_date_added_later ? '<div class="cdm-inline-note">Ex-date added later</div>' : ''}
