@@ -89,7 +89,7 @@ echo.
 echo    Dashboard  :  http://localhost:5050
 echo    SQL Server :  localhost:1433  (login: sa / see .env.docker)
 echo.
-echo    Sync cycle runs every 5 min automatically.
+echo    Sync cycle runs every 45 min automatically.
 echo.
 echo    Useful commands:
 echo      View live logs  --  docker compose logs -f

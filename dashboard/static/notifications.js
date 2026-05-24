@@ -47,6 +47,13 @@ class NotificationSystem {
      */
     init() {
         console.log('🔔 Initializing Notification System...');
+
+        if (window.PIPELINE_UI && window.PIPELINE_UI.notifications === false) {
+            console.log('Notification monitoring skipped (disabled in pipeline config)');
+            this.setupNotificationCenter();
+            this.loadPreferences();
+            return;
+        }
         
         // Request desktop notification permission
         this.requestDesktopPermission();

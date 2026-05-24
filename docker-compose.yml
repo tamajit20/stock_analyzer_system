@@ -24,7 +24,7 @@ services:
 
   # ──────────────────────────────────────────────────────────
   # Main Analyzer Process
-  # Runs a sync cycle every 5 minutes (change in config.py).
+  # Runs a sync cycle every 45 minutes (change SCHEDULER_CONFIG.sync_interval_minutes in config.py).
   # Also runs daily/weekly/quarterly/annual archive pipelines.
   # ──────────────────────────────────────────────────────────
   analyzer:

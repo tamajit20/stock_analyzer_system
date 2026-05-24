@@ -15,7 +15,7 @@ from typing import Dict, Callable
 _IST = timezone(timedelta(hours=5, minutes=30))
 def _now_ist(): return datetime.now(_IST).replace(tzinfo=None)
 
-from config import SCHEDULER_CONFIG, DATA_RETENTION_POLICY, SIGNAL_THRESHOLDS
+from config import SCHEDULER_CONFIG, DATA_RETENTION_POLICY, SIGNAL_THRESHOLDS, PIPELINE_FLAGS, pipeline_job_enabled
 from database.models import (
     DatabaseConnection,
     FileManifestModel,
@@ -103,8 +103,14 @@ class BackgroundTaskScheduler:
             'eod_archival': self.run_eod_archival,
         }.get(job_id)
 
+    def _job_enabled(self, job_id: str) -> bool:
+        return pipeline_job_enabled(job_id)
+
     def trigger_job_now(self, job_id: str) -> bool:
         """Dispatch a one-off immediate run for a supported background job."""
+        if not self._job_enabled(job_id):
+            logger.info("Manual job %s skipped (disabled in PIPELINE_FLAGS)", job_id)
+            return False
         fn = self._resolve_job_fn(job_id)
         if not fn:
             return False
@@ -182,134 +188,128 @@ class BackgroundTaskScheduler:
             logger.warning("Scheduler already running")
             return
 
-        # Daily aggregation + archive at 1 AM
-        self.scheduler.add_job(
-            lambda: self._timed_job('daily_pipeline', self.run_daily_pipeline),
-            trigger=CronTrigger(hour=1, minute=0),
-            id="daily_pipeline",
-            name="Daily Aggregation Pipeline",
-        )
+        if not PIPELINE_FLAGS.get("background_scheduler_enabled", True):
+            logger.info("Background scheduler disabled (PIPELINE_FLAGS.background_scheduler_enabled=False)")
+            return
 
-        # Signal scoring - every 15 min, 24x7 (data arrives continuously)
-        self.scheduler.add_job(
-            lambda: self._timed_job('signal_scoring', self.run_signal_scoring_pipeline),
-            trigger=IntervalTrigger(minutes=15),
-            id="signal_scoring",
-            name="Signal Scoring (every 15 min)",
-        )
+        if self._job_enabled("daily_pipeline"):
+            self.scheduler.add_job(
+                lambda: self._timed_job('daily_pipeline', self.run_daily_pipeline),
+                trigger=CronTrigger(hour=1, minute=0),
+                id="daily_pipeline",
+                name="Daily Aggregation Pipeline",
+            )
 
-        # Weekly aggregation - Sunday at 2 AM
-        self.scheduler.add_job(
-            lambda: self._timed_job('weekly_pipeline', self.run_weekly_pipeline),
-            trigger=CronTrigger(day_of_week=6, hour=2, minute=0),
-            id="weekly_pipeline",
-            name="Weekly Aggregation Pipeline",
-        )
+        if self._job_enabled("signal_scoring"):
+            self.scheduler.add_job(
+                lambda: self._timed_job('signal_scoring', self.run_signal_scoring_pipeline),
+                trigger=IntervalTrigger(minutes=15),
+                id="signal_scoring",
+                name="Signal Scoring (every 15 min)",
+            )
 
-        # Quarterly aggregation - 1st of Jan/Apr/Jul/Oct at 3 AM
-        self.scheduler.add_job(
-            lambda: self._timed_job('quarterly_pipeline', self.run_quarterly_pipeline),
-            trigger=CronTrigger(month='1,4,7,10', day=1, hour=3, minute=0),
-            id="quarterly_pipeline",
-            name="Quarterly Aggregation Pipeline",
-        )
+        if self._job_enabled("weekly_pipeline"):
+            self.scheduler.add_job(
+                lambda: self._timed_job('weekly_pipeline', self.run_weekly_pipeline),
+                trigger=CronTrigger(day_of_week=6, hour=2, minute=0),
+                id="weekly_pipeline",
+                name="Weekly Aggregation Pipeline",
+            )
 
-        # Annual aggregation - April 1st at 4 AM (Indian FY ends March 31)
-        self.scheduler.add_job(
-            lambda: self._timed_job('annual_pipeline', self.run_annual_pipeline),
-            trigger=CronTrigger(month=4, day=1, hour=4, minute=0),
-            id="annual_pipeline",
-            name="Annual Aggregation Pipeline",
-        )
+        if self._job_enabled("quarterly_pipeline"):
+            self.scheduler.add_job(
+                lambda: self._timed_job('quarterly_pipeline', self.run_quarterly_pipeline),
+                trigger=CronTrigger(month='1,4,7,10', day=1, hour=3, minute=0),
+                id="quarterly_pipeline",
+                name="Quarterly Aggregation Pipeline",
+            )
 
-        # Retention cleanup - Sunday at 5 AM
-        self.scheduler.add_job(
-            lambda: self._timed_job('weekly_cleanup', self.cleanup_old_records),
-            trigger=CronTrigger(day_of_week=6, hour=5, minute=0),
-            id="weekly_cleanup",
-            name="Weekly Retention Cleanup",
-        )
+        if self._job_enabled("annual_pipeline"):
+            self.scheduler.add_job(
+                lambda: self._timed_job('annual_pipeline', self.run_annual_pipeline),
+                trigger=CronTrigger(month=4, day=1, hour=4, minute=0),
+                id="annual_pipeline",
+                name="Annual Aggregation Pipeline",
+            )
 
-        # System health check - every hour
-        self.scheduler.add_job(
-            lambda: self._timed_job('hourly_healthcheck', self.health_check),
-            trigger=IntervalTrigger(hours=1),
-            id="hourly_healthcheck",
-            name="Hourly Health Check",
-        )
+        if self._job_enabled("weekly_cleanup"):
+            self.scheduler.add_job(
+                lambda: self._timed_job('weekly_cleanup', self.cleanup_old_records),
+                trigger=CronTrigger(day_of_week=6, hour=5, minute=0),
+                id="weekly_cleanup",
+                name="Weekly Retention Cleanup",
+            )
 
-        # Sector data refresh - daily at 6 AM (downloads NIFTY 500 CSV for sector info)
-        self.scheduler.add_job(
-            lambda: self._timed_job('sector_refresh', self.refresh_sector_data),
-            trigger=CronTrigger(hour=6, minute=0),
-            id="sector_refresh",
-            name="Daily Sector Data Refresh",
-        )
+        if self._job_enabled("hourly_healthcheck"):
+            self.scheduler.add_job(
+                lambda: self._timed_job('hourly_healthcheck', self.health_check),
+                trigger=IntervalTrigger(hours=1),
+                id="hourly_healthcheck",
+                name="Hourly Health Check",
+            )
 
-        # EOD price download - daily at 6:30 PM IST (NSE Bhavcopy is published ~6 PM)
-        self.scheduler.add_job(
-            lambda: self._timed_job('eod_download', self.run_eod_download),
-            trigger=CronTrigger(hour=18, minute=30, timezone=_IST),
-            id="eod_download",
-            name="Daily EOD Price Download (NSE Bhavcopy)",
-        )
+        if self._job_enabled("sector_refresh"):
+            self.scheduler.add_job(
+                lambda: self._timed_job('sector_refresh', self.refresh_sector_data),
+                trigger=CronTrigger(hour=6, minute=0),
+                id="sector_refresh",
+                name="Daily Sector Data Refresh",
+            )
 
-        # Note: corporate_action_parse is NO longer a scheduled cron job.
-        # CA files are parsed inline during each sync cycle when the feed arrives.
-        # run_corporate_action_parse() is kept for manual/catch-up triggers only.
+        if self._job_enabled("eod_download"):
+            self.scheduler.add_job(
+                lambda: self._timed_job('eod_download', self.run_eod_download),
+                trigger=CronTrigger(hour=18, minute=30, timezone=_IST),
+                id="eod_download",
+                name="Daily EOD Price Download (NSE Bhavcopy)",
+            )
 
-        # EOD archival - daily at midnight (move >5yr data to eod_prices_history)
-        self.scheduler.add_job(
-            lambda: self._timed_job('eod_archival', self.run_eod_archival),
-            trigger=CronTrigger(hour=0, minute=5, timezone=_IST),
-            id="eod_archival",
-            name="Nightly EOD Archive (>5yr to history)",
-        )
+        if self._job_enabled("eod_archival"):
+            self.scheduler.add_job(
+                lambda: self._timed_job('eod_archival', self.run_eod_archival),
+                trigger=CronTrigger(hour=0, minute=5, timezone=_IST),
+                id="eod_archival",
+                name="Nightly EOD Archive (>5yr to history)",
+            )
 
-        # Upcoming events – daily noon digest (once every day, 5-day lookahead)
-        self.scheduler.add_job(
-            lambda: self._timed_job('upcoming_events_alert',
-                                    lambda db=None: self.run_upcoming_events_alerts(db=db, mode='daily_noon')),
-            trigger=CronTrigger(hour=12, minute=0, timezone=_IST),
-            id="upcoming_events_noon",
-            name="Upcoming Events Noon Digest (12 PM)",
-        )
+        if self._job_enabled("upcoming_events_alert"):
+            self.scheduler.add_job(
+                lambda: self._timed_job('upcoming_events_alert',
+                                        lambda db=None: self.run_upcoming_events_alerts(db=db, mode='daily_noon')),
+                trigger=CronTrigger(hour=12, minute=0, timezone=_IST),
+                id="upcoming_events_noon",
+                name="Upcoming Events Noon Digest (12 PM)",
+            )
+            self.scheduler.add_job(
+                lambda: self._timed_job('upcoming_events_alert',
+                                        lambda db=None: self.run_upcoming_events_alerts(db=db, mode='day_before')),
+                trigger=CronTrigger(hour=9, minute=0, timezone=_IST),
+                id="upcoming_events_day_before_am",
+                name="Upcoming Events Day-Before Morning (9 AM)",
+            )
+            self.scheduler.add_job(
+                lambda: self._timed_job('upcoming_events_alert',
+                                        lambda db=None: self.run_upcoming_events_alerts(db=db, mode='day_before')),
+                trigger=CronTrigger(hour=18, minute=0, timezone=_IST),
+                id="upcoming_events_day_before_pm",
+                name="Upcoming Events Day-Before Evening (6 PM)",
+            )
+            self.scheduler.add_job(
+                lambda: self._timed_job('upcoming_events_alert',
+                                        lambda db=None: self.run_upcoming_events_alerts(db=db, mode='event_day')),
+                trigger=CronTrigger(hour=9, minute=5, timezone=_IST),
+                id="upcoming_events_event_day_am",
+                name="Upcoming Events Event-Day Morning (9:05 AM)",
+            )
 
-        # Upcoming events – day-before morning alert (9 AM, tomorrow's events → alert #1 of 2)
-        self.scheduler.add_job(
-            lambda: self._timed_job('upcoming_events_alert',
-                                    lambda db=None: self.run_upcoming_events_alerts(db=db, mode='day_before')),
-            trigger=CronTrigger(hour=9, minute=0, timezone=_IST),
-            id="upcoming_events_day_before_am",
-            name="Upcoming Events Day-Before Morning (9 AM)",
-        )
-
-        # Upcoming events – day-before evening alert (6 PM, tomorrow's events → alert #2 of 2)
-        self.scheduler.add_job(
-            lambda: self._timed_job('upcoming_events_alert',
-                                    lambda db=None: self.run_upcoming_events_alerts(db=db, mode='day_before')),
-            trigger=CronTrigger(hour=18, minute=0, timezone=_IST),
-            id="upcoming_events_day_before_pm",
-            name="Upcoming Events Day-Before Evening (6 PM)",
-        )
-
-        # Upcoming events – event-day morning alert (9 AM, today → alert #1 of 2 on event day)
-        self.scheduler.add_job(
-            lambda: self._timed_job('upcoming_events_alert',
-                                    lambda db=None: self.run_upcoming_events_alerts(db=db, mode='event_day')),
-            trigger=CronTrigger(hour=9, minute=5, timezone=_IST),
-            id="upcoming_events_event_day_am",
-            name="Upcoming Events Event-Day Morning (9:05 AM)",
-        )
-
-        # Upcoming events – last-3-hours proximity alerts (hourly 9 AM–9 PM on event day)
-        self.scheduler.add_job(
-            lambda: self._timed_job('upcoming_events_proximity',
-                                    lambda db=None: self.run_upcoming_events_proximity_alerts(db=db)),
-            trigger=CronTrigger(hour='9,10,11,12,13,14,15,16,17,18,19,20,21', minute=10, timezone=_IST),
-            id="upcoming_events_proximity",
-            name="Upcoming Events Proximity Alert (hourly, last 3h before event)",
-        )
+        if self._job_enabled("upcoming_events_proximity"):
+            self.scheduler.add_job(
+                lambda: self._timed_job('upcoming_events_proximity',
+                                        lambda db=None: self.run_upcoming_events_proximity_alerts(db=db)),
+                trigger=CronTrigger(hour='9,10,11,12,13,14,15,16,17,18,19,20,21', minute=10, timezone=_IST),
+                id="upcoming_events_proximity",
+                name="Upcoming Events Proximity Alert (hourly, last 3h before event)",
+            )
 
         self.scheduler.start()
         logger.info("Background scheduler started")
@@ -323,14 +323,11 @@ class BackgroundTaskScheduler:
     def run_signal_scoring_pipeline(self, db: DatabaseConnection = None):
         """Score every active symbol with the composite SignalScorer and persist to
         signal_history.  Runs every 15 min 24x7 — data arrives continuously from NSE/BSE.
-
-        BUY / HOLD / WATCH / EXIT signals are derived from the score:
-          >= strong_signal (58) → STRONG_BUY
-          >= buy_signal    (40) → BUY
-          >= hold_signal   (22) → HOLD
-          >= watch_signal  (15) → WATCH
-          else                  → NEUTRAL
         """
+        if not PIPELINE_FLAGS.get("jobs", {}).get("signal_scoring", False):
+            logger.info("Signal scoring pipeline skipped (PIPELINE_FLAGS.jobs.signal_scoring=False)")
+            return
+
         try:
             from analysis.signal_scorer import SignalScorer
             from database.models import SignalModel
@@ -412,6 +409,9 @@ class BackgroundTaskScheduler:
                     stats["errors"] += 1
 
             logger.info(f"Signal scoring pipeline complete: {stats}")
+
+            if not PIPELINE_FLAGS.get("notifications_enabled", False):
+                return
 
             # ── Phase 3: EXIT notifications ──────────────────────────────
             # Detect symbols whose score dropped ≥8 pts from their 30-day peak
@@ -709,18 +709,11 @@ class BackgroundTaskScheduler:
             logger.error("EOD download failed: %s", e)
 
     def run_upcoming_events_alerts(self, db: DatabaseConnection = None, mode: str = 'daily_noon'):
-        """Push upcoming-event notifications to notification_history.
+        """Push upcoming-event notifications to notification_history."""
+        if not PIPELINE_FLAGS.get("notifications_enabled", False):
+            logger.debug("Upcoming events alerts skipped (PIPELINE_FLAGS.notifications_enabled=False)")
+            return
 
-        mode='daily_noon'   (12 PM every day)  → full 5-day digest, once per day.
-        mode='day_before'   (9 AM & 6 PM)       → tomorrow's events only (2 alerts on day-before).
-        mode='event_day'    (9:05 AM)            → today's events, morning reminder (alert #1 of 2).
-                                                   The noon digest (daily_noon) serves as alert #2.
-
-        Deduplication per mode:
-          daily_noon  → skip if same title fired in last 20 hours  (once per day)
-          day_before  → skip if same title fired in last  5 hours  (max 2 per day)
-          event_day   → skip if same title fired in last 20 hours  (once per day morning)
-        """
         import re as _re
 
         DEDUP_HOURS = {
@@ -877,11 +870,11 @@ class BackgroundTaskScheduler:
             logger.error(f"run_upcoming_events_alerts failed: {e}")
 
     def run_upcoming_events_proximity_alerts(self, db: DatabaseConnection = None):
-        """Fire alerts for events starting within the next 3 hours (event-day only).
+        """Fire alerts for events starting within the next 3 hours (event-day only)."""
+        if not PIPELINE_FLAGS.get("notifications_enabled", False):
+            logger.debug("Proximity event alerts skipped (PIPELINE_FLAGS.notifications_enabled=False)")
+            return
 
-        Runs hourly 9 AM–9 PM.  Reads event_time from upcoming_events table.
-        Dedup: 55-minute window so each hourly slot fires at most once per event.
-        """
         import re as _re
 
         TIME_FORMATS = ['%I:%M %p', '%H:%M', '%I:%M%p', '%H.%M']
@@ -987,19 +980,20 @@ class SchedulerManager:
     def start(self, sync_callback: Callable = None, trigger_callback: Callable = None):
         """Start all schedulers"""
         try:
-            # Add 5-minute sync job
-            sync_interval = self.config.get("sync_interval_minutes", 5)
-
             callback = sync_callback or self.sync_orchestrator.run_sync_cycle
 
-            self.main_scheduler.add_job(
-                callback,
-                trigger=IntervalTrigger(minutes=sync_interval),
-                id="sync_cycle",
-                name=f"Sync Cycle (every {sync_interval} min)",
-                coalesce=True,
-                max_instances=1,
-            )
+            if PIPELINE_FLAGS.get("sync_enabled", True):
+                sync_interval = self.config.get("sync_interval_minutes", 5)
+                self.main_scheduler.add_job(
+                    callback,
+                    trigger=IntervalTrigger(minutes=sync_interval),
+                    id="sync_cycle",
+                    name=f"Sync Cycle (every {sync_interval} min)",
+                    coalesce=True,
+                    max_instances=1,
+                )
+            else:
+                logger.info("Sync cycle job not scheduled (PIPELINE_FLAGS.sync_enabled=False)")
 
             if trigger_callback:
                 self.main_scheduler.add_job(

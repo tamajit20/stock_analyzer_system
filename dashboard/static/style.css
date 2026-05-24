@@ -2826,7 +2826,71 @@ html, body {
     line-height: 1;
 }
 .cdm-price-period-btn:hover:not(:disabled) { border-color: #93c5fd; color: #1d4ed8; }
+
+.export-filing-content {
+    white-space: pre-wrap;
+    word-break: break-word;
+    font-size: 0.78rem;
+    line-height: 1.45;
+    max-height: 320px;
+    overflow-y: auto;
+    background: #f8fafc;
+    border: 1px solid #e2e8f0;
+    border-radius: 6px;
+    padding: 10px 12px;
+    margin: 4px 0;
+}
+.export-detail-row td {
+    background: #fafafa;
+}
+.export-desc-col {
+    max-width: 280px;
+    font-size: 0.82rem;
+    color: #374151;
+    line-height: 1.35;
+}
+.export-desc-cell {
+    display: block;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    max-width: 280px;
+}
 .cdm-price-period-btn.active { background: #dbeafe; border-color: #60a5fa; color: #1d4ed8; }
 .cdm-price-period-btn:disabled { opacity: 0.35; cursor: default; }
 .cdm-price-chart-wrap canvas { max-height: 240px !important; }
 .cdm-vol-chart-wrap canvas { max-height: 70px !important; }
+
+/* Pipeline-disabled feature panels */
+.feature-disabled-panel {
+    padding: 20px 22px;
+    background: #fffbeb;
+    border: 1px solid #f59e0b;
+    border-radius: 8px;
+    color: #92400e;
+    margin: 12px 0;
+}
+.feature-disabled-panel h3 {
+    margin: 0 0 8px;
+    font-size: 1rem;
+}
+.feature-disabled-panel p {
+    margin: 0 0 8px;
+    line-height: 1.5;
+}
+.feature-disabled-footnote {
+    font-size: 0.85em;
+    color: #b45309;
+    margin-bottom: 0 !important;
+}
+.tab-btn.feature-disabled-tab {
+    opacity: 0.55;
+}
+.tab-btn.feature-disabled-tab::after {
+    content: ' (off)';
+    font-size: 0.72em;
+    font-weight: normal;
+}
+.feature-enabled-note {
+    line-height: 1.45;
+}

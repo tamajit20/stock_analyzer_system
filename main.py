@@ -115,6 +115,7 @@ sys.path.insert(0, str(Path(__file__).parent))
 
 from config import (
     ARCHIVE_DIR,
+    ARCHIVE_CONFIG,
     SYNC_FOLDERS,
     ALERT_CONFIG,
     SIGNAL_THRESHOLDS,
@@ -124,6 +125,7 @@ from config import (
     DATA_SOURCE_ROOT,
     RSS_FEEDS_DIR,
     DOWNLOAD_RETRY,
+    PIPELINE_FLAGS,
     validate_config,
 )
 from database.models_sqlserver import (
@@ -240,6 +242,9 @@ class StockAnalyzerApp:
 
     def _download_rss_feeds(self) -> int:
         """Download RSS feed XMLs from configured URLs into sync folders."""
+        if not PIPELINE_FLAGS.get("rss_download_enabled", True):
+            logger.info("RSS download skipped (PIPELINE_FLAGS.rss_download_enabled=False)")
+            return 0
         enabled_feeds = [f for f in RSS_FEEDS if f.get("enabled")]
         if not enabled_feeds:
             return 0
@@ -392,6 +397,10 @@ class StockAnalyzerApp:
             self.sync_cycle_count += 1
             logger.info(f"=== Starting Sync Cycle #{self.sync_cycle_count} ===")
 
+            if not PIPELINE_FLAGS.get("sync_enabled", True):
+                logger.info("Sync cycle skipped (PIPELINE_FLAGS.sync_enabled=False)")
+                return {"cycle_number": self.sync_cycle_count, "skipped": True}
+
             # Process any manually triggered jobs before running the cycle
             self._check_and_run_triggers(include_sync_cycle=True)
 
@@ -529,9 +538,12 @@ class StockAnalyzerApp:
                         )
 
                         # Download filing content for deeper analysis
-                        filing_content = extract_filing_content(
-                            record.get("link", "")
-                        )
+                        if PIPELINE_FLAGS.get("filing_download_enabled", True):
+                            filing_content = extract_filing_content(
+                                record.get("link", "")
+                            )
+                        else:
+                            filing_content = ""
 
                         # Classify filing using description + downloaded content
                         filing_cat, filing_score = classify_filing(
@@ -795,130 +807,133 @@ class StockAnalyzerApp:
             timer.mark_checkpoint("storage_end")
 
             # Step 4.5: Archive files and update manifests — only after DB write succeeds.
-            # Doing this after DB write ensures a restart can safely reprocess any
-            # files that were parsed but never stored (they won't have been archived yet).
             timer.mark_checkpoint("archive_start")
-            logger.info("Step 4.5: Archiving processed files...")
+            archive_enabled = (
+                PIPELINE_FLAGS.get("file_archive_enabled", True)
+                and ARCHIVE_CONFIG.get("enabled", True)
+                and ARCHIVE_CONFIG.get("auto_archive_on_process", True)
+            )
+            if archive_enabled:
+                logger.info("Step 4.5: Archiving processed files...")
 
-            if files_processed_successfully:
-                archive_stats = self.file_archive.archive_batch(
-                    files_processed_successfully,
-                    file_type="RSS"
-                )
-                cycle_stats["files_archived"] = archive_stats["successful"]
-                cycle_stats["archive_failures"] = archive_stats["failed"]
-                logger.info(
-                    f"  Archived {archive_stats['successful']} files, "
-                    f"{archive_stats['failed']} failures"
-                )
-                # Mark manifest PROCESSED only for files that were archived
-                # (i.e. DB write completed for this cycle).
-                for file_path in files_processed_successfully:
-                    try:
-                        self.file_sync.scanner.update_manifest(
-                            file_path,
-                            "PROCESSED",
-                            record_count=0,  # already committed to DB
-                        )
-                    except Exception as _me:
-                        logger.warning("Failed to update manifest for %s: %s", file_path, _me)
+                if files_processed_successfully:
+                    archive_stats = self.file_archive.archive_batch(
+                        files_processed_successfully,
+                        file_type="RSS"
+                    )
+                    cycle_stats["files_archived"] = archive_stats["successful"]
+                    cycle_stats["archive_failures"] = archive_stats["failed"]
+                    logger.info(
+                        f"  Archived {archive_stats['successful']} files, "
+                        f"{archive_stats['failed']} failures"
+                    )
+                    # Mark manifest PROCESSED only for files that were archived
+                    # (i.e. DB write completed for this cycle).
+                    for file_path in files_processed_successfully:
+                        try:
+                            self.file_sync.scanner.update_manifest(
+                                file_path,
+                                "PROCESSED",
+                                record_count=0,  # already committed to DB
+                            )
+                        except Exception as _me:
+                            logger.warning("Failed to update manifest for %s: %s", file_path, _me)
+            else:
+                logger.info("Step 4.5: File archive skipped (PIPELINE_FLAGS or ARCHIVE_CONFIG)")
 
             timer.mark_checkpoint("archive_end")
 
             # Step 5: Calculate signals — only for symbols active this cycle
-            timer.mark_checkpoint("signal_start")
-            logger.info("Step 5: Calculating signals...")
+            if PIPELINE_FLAGS.get("inline_scoring_enabled", True):
+                timer.mark_checkpoint("signal_start")
+                logger.info("Step 5: Calculating signals...")
 
-            # Score only symbols that had records stored/processed this cycle.
-            # Scoring all ~2000 companies every cycle wastes time on stocks with no new data.
-            symbols_this_cycle = list({
-                r.get("symbol") for r in unique_records if r.get("symbol")
-            })
-            signals_generated = 0
+                # Score only symbols that had records stored/processed this cycle.
+                symbols_this_cycle = list({
+                    r.get("symbol") for r in unique_records if r.get("symbol")
+                })
+                signals_generated = 0
+                alerts_enabled = PIPELINE_FLAGS.get("inline_alerts_enabled", True)
 
-            for symbol in symbols_this_cycle:
-                try:
-                    score, score_breakdown = self.signal_scorer.calculate_total_score(
-                        symbol
-                    )
-
-                    if score > SIGNAL_THRESHOLDS["buy_signal"]:
-                        signal_type, desc = SignalClassifier.classify_signal(
-                            score,
-                            SIGNAL_THRESHOLDS,
-                            score_breakdown  # Pass breakdown so classifier can check if data exists
+                for symbol in symbols_this_cycle:
+                    try:
+                        score, score_breakdown = self.signal_scorer.calculate_total_score(
+                            symbol
                         )
 
-                        # Generate explanation
-                        explanation = SignalExplainer.explain_signal(
-                            symbol, score, score_breakdown
-                        )
+                        if score > SIGNAL_THRESHOLDS["buy_signal"]:
+                            signal_type, desc = SignalClassifier.classify_signal(
+                                score,
+                                SIGNAL_THRESHOLDS,
+                                score_breakdown
+                            )
 
-                        # Store signal
-                        signal_model = SignalModel(self.db)
-                        signal_id = signal_model.add_signal(
-                            symbol=symbol,
-                            score=score,
-                            signal_type=signal_type,
-                            triggers=score_breakdown,
-                            prediction="Expected upside based on multiple signals",
-                            timeline="1-4 weeks",
-                        )
+                            explanation = SignalExplainer.explain_signal(
+                                symbol, score, score_breakdown
+                            )
 
-                        signals_generated += 1
-                        self.total_signals += 1
+                            signal_model = SignalModel(self.db)
+                            signal_id = signal_model.add_signal(
+                                symbol=symbol,
+                                score=score,
+                                signal_type=signal_type,
+                                triggers=score_breakdown,
+                                prediction="Expected upside based on multiple signals",
+                                timeline="1-4 weeks",
+                            )
 
-                        # Persist BUY / BUY_STRONG to notification_history so the
-                        # dashboard bell icon shows it across sessions and page reloads.
-                        if signal_type in ("BUY", "BUY_STRONG"):
-                            try:
-                                icon = "🔥" if signal_type == "BUY_STRONG" else "📈"
-                                notif_title = f"{icon} {signal_type}: {symbol}"
-                                comps = []
-                                for _k, _label in (("insider", "Insider"), ("financial", "Fin"),
-                                                   ("fii", "FII"), ("governance", "Gov"), ("filing", "Filing")):
-                                    _v = score_breakdown.get(_k, 0) or 0
-                                    if _v > 0:
-                                        comps.append(f"{_label}:{_v:.0f}")
-                                notif_msg = f"Score {score:.1f}/100" + (f" | {', '.join(comps)}" if comps else "")
-                                # Dedup: skip if same title exists within last 6 hours
-                                _dup = self.db.scalar(
-                                    "SELECT COUNT(*) FROM notification_history"
-                                    " WHERE title = ? AND created_at >= DATEADD(hour, -6, SYSDATETIME())",
-                                    (notif_title,)
+                            signals_generated += 1
+                            self.total_signals += 1
+
+                            if signal_type in ("BUY", "BUY_STRONG"):
+                                if PIPELINE_FLAGS.get("notifications_enabled", False):
+                                    try:
+                                        icon = "🔥" if signal_type == "BUY_STRONG" else "📈"
+                                        notif_title = f"{icon} {signal_type}: {symbol}"
+                                        comps = []
+                                        for _k, _label in (("insider", "Insider"), ("financial", "Fin"),
+                                                           ("fii", "FII"), ("governance", "Gov"), ("filing", "Filing")):
+                                            _v = score_breakdown.get(_k, 0) or 0
+                                            if _v > 0:
+                                                comps.append(f"{_label}:{_v:.0f}")
+                                        notif_msg = f"Score {score:.1f}/100" + (f" | {', '.join(comps)}" if comps else "")
+                                        _dup = self.db.scalar(
+                                            "SELECT COUNT(*) FROM notification_history"
+                                            " WHERE title = ? AND created_at >= DATEADD(hour, -6, SYSDATETIME())",
+                                            (notif_title,)
+                                        )
+                                        if not _dup:
+                                            self.db.execute(
+                                                "INSERT INTO notification_history (title, message, notif_type)"
+                                                " VALUES (?, ?, ?)",
+                                                (notif_title, notif_msg, signal_type.lower())
+                                            )
+                                            self.db.commit()
+                                            logger.info(f"Notification persisted: {notif_title}")
+                                    except Exception as _ne:
+                                        logger.warning(f"Could not write notification for {symbol}: {_ne}")
+
+                            if alerts_enabled and self.alert_filter.should_send_alert(symbol):
+                                alert_result = self.alert_manager.send_alert(
+                                    symbol, score, signal_type, explanation, signal_id
                                 )
-                                if not _dup:
-                                    self.db.execute(
-                                        "INSERT INTO notification_history (title, message, notif_type)"
-                                        " VALUES (?, ?, ?)",
-                                        (notif_title, notif_msg, signal_type.lower())
-                                    )
-                                    self.db.commit()
-                                    logger.info(f"Notification persisted: {notif_title}")
-                            except Exception as _ne:
-                                logger.warning(f"Could not write notification for {symbol}: {_ne}")
+                                self.alert_filter.record_alert(symbol)
+                                cycle_stats["alerts_sent"] += len(
+                                    alert_result.get("channels_sent", [])
+                                )
+                                self.alert_logger.log_alert(
+                                    symbol, signal_id, signal_type, score, "dashboard"
+                                )
 
-                        # Check alert filter
-                        if self.alert_filter.should_send_alert(symbol):
-                            # Send alert
-                            alert_result = self.alert_manager.send_alert(
-                                symbol, score, signal_type, explanation, signal_id
-                            )
-                            self.alert_filter.record_alert(symbol)
-                            cycle_stats["alerts_sent"] += len(
-                                alert_result.get("channels_sent", [])
-                            )
-                            self.alert_logger.log_alert(
-                                symbol, signal_id, signal_type, score, "dashboard"
-                            )
+                    except Exception as e:
+                        logger.error(f"Error calculating signal for {symbol}: {e}")
 
-                except Exception as e:
-                    logger.error(f"Error calculating signal for {symbol}: {e}")
+                cycle_stats["signals_generated"] = signals_generated
+                logger.info(f"  Generated {signals_generated} signals")
+                timer.mark_checkpoint("signal_end")
+            else:
+                logger.info("Step 5: Inline scoring skipped (PIPELINE_FLAGS.inline_scoring_enabled=False)")
 
-            cycle_stats["signals_generated"] = signals_generated
-            logger.info(f"  Generated {signals_generated} signals")
-
-            timer.mark_checkpoint("signal_end")
 
             # Step 6: Cleanup
             self.dedup_engine.clear_session_cache()
@@ -981,14 +996,16 @@ class StockAnalyzerApp:
                 return
 
             logger.info("Starting scheduler...")
-            # Start schedulers first so manual-trigger polling is active even
-            # during the initial sync cycle at process startup.
             self.scheduler.start(
                 sync_callback=self.run_sync_cycle,
                 trigger_callback=self._check_and_run_triggers,
             )
-            # Run first cycle immediately, then continue on the 5-minute schedule.
-            self.run_sync_cycle()
+            if PIPELINE_FLAGS.get("sync_enabled", True) and PIPELINE_FLAGS.get("sync_on_startup", True):
+                self.run_sync_cycle()
+            elif not PIPELINE_FLAGS.get("sync_enabled", True):
+                logger.info("Initial sync skipped (PIPELINE_FLAGS.sync_enabled=False)")
+            else:
+                logger.info("Initial sync skipped (PIPELINE_FLAGS.sync_on_startup=False)")
             self.scheduler.print_status()
 
             logger.info("Application started successfully. Press Ctrl+C to stop.")

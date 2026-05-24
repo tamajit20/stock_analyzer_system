@@ -83,64 +83,64 @@ SYNC_FOLDERS = [
 # RSS FEEDS CONFIGURATION (URLs to download)
 # ============================================================================
 RSS_FEEDS = [
-    # ================= BSE (Bombay Stock Exchange) =================
-    {
-        "exchange": "BSE",
-        "name": "Sensex RSS",
-        "url": "https://www.bseindia.com/data/xml/sensexrss.xml",
-        "enabled": True,
-        "file_type": "RSS",
-    },
-    {
-        "exchange": "BSE",
-        "name": "Notices",
-        "url": "https://www.bseindia.com/data/xml/notices.xml",
-        "enabled": True,
-        "file_type": "RSS",
-    },
-    {
-        "exchange": "BSE",
-        "name": "Announcements",
-        "url": "https://www.bseindia.com/data/xml/announcements.xml",
-        "enabled": True,
-        "file_type": "RSS",
-    },
-    {
-        "exchange": "BSE",
-        "name": "Corporate Actions",
-        "url": "https://www.bseindia.com/data/XML/CorpActionFeed.xml",
-        "enabled": True,
-        "file_type": "RSS",
-    },
-    {
-        "exchange": "BSE",
-        "name": "Voting Results",
-        "url": "https://www.bseindia.com/data/XML/VotingResultFeed.xml",
-        "enabled": True,
-        "file_type": "RSS",
-    },
-    {
-        "exchange": "BSE",
-        "name": "Annual Reports",
-        "url": "https://www.bseindia.com/Data/XML/AnnualReportFeed.xml",
-        "enabled": True,
-        "file_type": "RSS",
-    },
-    {
-        "exchange": "BSE",
-        "name": "Insider Trading",
-        "url": "https://www.bseindia.com/Data/XML/InsiderTradingFeed.xml",
-        "enabled": True,
-        "file_type": "RSS",
-    },
-    {
-        "exchange": "BSE",
-        "name": "Financial Results",
-        "url": "https://www.bseindia.com/Data/XML/FinancialResultsFeed.xml",
-        "enabled": True,
-        "file_type": "RSS",
-    },
-    
+    # ================= BSE (Bombay Stock Exchange) — disabled =================
+    # {
+    #     "exchange": "BSE",
+    #     "name": "Sensex RSS",
+    #     "url": "https://www.bseindia.com/data/xml/sensexrss.xml",
+    #     "enabled": True,
+    #     "file_type": "RSS",
+    # },
+    # {
+    #     "exchange": "BSE",
+    #     "name": "Notices",
+    #     "url": "https://www.bseindia.com/data/xml/notices.xml",
+    #     "enabled": True,
+    #     "file_type": "RSS",
+    # },
+    # {
+    #     "exchange": "BSE",
+    #     "name": "Announcements",
+    #     "url": "https://www.bseindia.com/data/xml/announcements.xml",
+    #     "enabled": True,
+    #     "file_type": "RSS",
+    # },
+    # {
+    #     "exchange": "BSE",
+    #     "name": "Corporate Actions",
+    #     "url": "https://www.bseindia.com/data/XML/CorpActionFeed.xml",
+    #     "enabled": True,
+    #     "file_type": "RSS",
+    # },
+    # {
+    #     "exchange": "BSE",
+    #     "name": "Voting Results",
+    #     "url": "https://www.bseindia.com/data/XML/VotingResultFeed.xml",
+    #     "enabled": True,
+    #     "file_type": "RSS",
+    # },
+    # {
+    #     "exchange": "BSE",
+    #     "name": "Annual Reports",
+    #     "url": "https://www.bseindia.com/Data/XML/AnnualReportFeed.xml",
+    #     "enabled": True,
+    #     "file_type": "RSS",
+    # },
+    # {
+    #     "exchange": "BSE",
+    #     "name": "Insider Trading",
+    #     "url": "https://www.bseindia.com/Data/XML/InsiderTradingFeed.xml",
+    #     "enabled": True,
+    #     "file_type": "RSS",
+    # },
+    # {
+    #     "exchange": "BSE",
+    #     "name": "Financial Results",
+    #     "url": "https://www.bseindia.com/Data/XML/FinancialResultsFeed.xml",
+    #     "enabled": True,
+    #     "file_type": "RSS",
+    # },
+
     # ================= NSE (National Stock Exchange) =================
     {
         "exchange": "NSE",
@@ -302,9 +302,9 @@ RSS_FEEDS = [
 # ALERT CONFIGURATION
 # ============================================================================
 ALERT_CONFIG = {
-    "enabled_channels": ["dashboard", "email"],  # Options: dashboard, email, sms
+    "enabled_channels": [],  # Disabled for export mode — enable via config when needed
     "email": {
-        "enabled": True,
+        "enabled": False,
         "recipients": ["tamajit20@gmail.com"],
         "smtp_server": "smtp.gmail.com",  # Configure if using real email
         "smtp_port": 587,
@@ -317,7 +317,7 @@ ALERT_CONFIG = {
         "provider": "twilio",  # Options: twilio, aws_sns
     },
     "dashboard": {
-        "enabled": True,
+        "enabled": False,
         "update_interval_seconds": 5,
     },
     # Alert timing
@@ -884,7 +884,7 @@ DATA_WINDOWS = {
 # SCHEDULER CONFIGURATION
 # ============================================================================
 SCHEDULER_CONFIG = {
-    "sync_interval_minutes": 5,  # Run sync every 5 minutes
+    "sync_interval_minutes": 45,  # Run sync (RSS download + process) every 45 minutes
     "archive_time": "01:00",  # Run archive at 1:00 AM
     "archive_day_frequency": "daily",  # Archive daily
     "archive_weekly_day": "Sunday",  # Weekly archive on Sunday
@@ -911,6 +911,91 @@ LOGGING_CONFIG = {
     "max_file_size_mb": 10,
     "backup_count": 5,
 }
+
+# ============================================================================
+# EXPORT CONFIGURATION
+# ============================================================================
+EXPORT_CONFIG = {
+    "feed_digest_max_items": 50,
+    "feed_digest_categories": [
+        "Board Meeting",
+        "Financial Results",
+        "Dividend",
+        "Insider Trading",
+        "Corporate Action",
+        "Buyback",
+        "Stock Split",
+        "SAST",
+        "Shareholding Pattern",
+        "Analyst/Investor Meet",
+        "Offer Documents",
+        "Related Party",
+    ],
+    "feed_digest_min_score": 1,
+    "include_filing_content": True,
+    "filing_content_max_chars": 10000,
+}
+
+# ============================================================================
+# PIPELINE FLAGS — toggle sync/scoring/alerts/archive jobs (reversible)
+# ============================================================================
+def _env_bool(key: str, default: bool) -> bool:
+    val = _os.environ.get(key)
+    if val is None:
+        return default
+    return val.strip().lower() in ("1", "true", "yes", "on")
+
+
+PIPELINE_FLAGS = {
+    "sync_enabled": _env_bool("PIPELINE_SYNC_ENABLED", True),
+    "sync_on_startup": _env_bool("PIPELINE_SYNC_ON_STARTUP", True),
+    "rss_download_enabled": _env_bool("PIPELINE_RSS_DOWNLOAD_ENABLED", True),
+    "filing_download_enabled": _env_bool("PIPELINE_FILING_DOWNLOAD_ENABLED", True),
+    # Signal / score calculation (SignalScorer → signal_history)
+    "inline_scoring_enabled": _env_bool("PIPELINE_INLINE_SCORING_ENABLED", False),
+    "inline_alerts_enabled": _env_bool("PIPELINE_INLINE_ALERTS_ENABLED", False),
+    # Notifications (notification_history, bell icon, event/scoring alerts)
+    "notifications_enabled": _env_bool("PIPELINE_NOTIFICATIONS_ENABLED", False),
+    "file_archive_enabled": _env_bool("PIPELINE_FILE_ARCHIVE_ENABLED", True),
+    "background_scheduler_enabled": _env_bool("PIPELINE_BACKGROUND_SCHEDULER_ENABLED", True),
+    "jobs": {
+        "signal_scoring": _env_bool("PIPELINE_JOB_SIGNAL_SCORING", False),
+        "daily_pipeline": False,
+        "weekly_pipeline": False,
+        "quarterly_pipeline": False,
+        "annual_pipeline": False,
+        "weekly_cleanup": True,
+        "hourly_healthcheck": True,
+        "sector_refresh": False,
+        "eod_download": False,
+        "eod_archival": False,
+        "upcoming_events_alert": False,
+        "upcoming_events_proximity": False,
+    },
+}
+
+
+def pipeline_job_enabled(job_id: str) -> bool:
+    """Return whether a scheduler job may run (cron or manual trigger)."""
+    jobs = PIPELINE_FLAGS.get("jobs", {})
+    if job_id == "signal_scoring":
+        return bool(jobs.get("signal_scoring", False))
+    if job_id in (
+        "upcoming_events_alert",
+        "upcoming_events_noon",
+        "upcoming_events_day_before_am",
+        "upcoming_events_day_before_pm",
+        "upcoming_events_event_day_am",
+        "upcoming_events_proximity",
+    ):
+        if job_id == "upcoming_events_proximity":
+            return bool(jobs.get("upcoming_events_proximity", False)) and PIPELINE_FLAGS.get(
+                "notifications_enabled", False
+            )
+        return bool(jobs.get("upcoming_events_alert", False)) and PIPELINE_FLAGS.get(
+            "notifications_enabled", False
+        )
+    return bool(jobs.get(job_id, True))
 
 # ============================================================================
 # TEST/DEMO MODE CONFIGURATION

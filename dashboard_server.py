@@ -4,7 +4,7 @@ Stock Analyzer - Web Dashboard
 Real-time visualization of alerts, signals, and system status
 """
 
-from flask import Flask, render_template, jsonify, request
+from flask import Flask, render_template, jsonify, request, Response
 from flask.json.provider import DefaultJSONProvider
 from pathlib import Path
 from datetime import datetime, timedelta, timezone
@@ -227,7 +227,7 @@ sys.path.insert(0, str(BASE_DIR))
 from filing_scorer import classify_filing, calculate_stock_rating
 from analysis.signal_scorer import SignalScorer, SignalClassifier
 from database.models import DatabaseConnection, FinancialResultsModel
-from config import DATABASE_CONFIG, SCORING_WEIGHTS, SIGNAL_THRESHOLDS, DATA_RETENTION_POLICY
+from config import DATABASE_CONFIG, SCORING_WEIGHTS, SIGNAL_THRESHOLDS, DATA_RETENTION_POLICY, PIPELINE_FLAGS, pipeline_job_enabled
 
 # Snapshot retention window driven by config — used in SQL window filters
 _SNAP_DAYS = DATA_RETENTION_POLICY["raw_5min_days"]
@@ -254,6 +254,62 @@ def _get_symbol_lookup() -> SymbolLookup:
         except Exception as e:
             logger.warning(f"SymbolLookup init failed: {e}")
     return _symbol_lookup
+
+
+def _signal_scoring_enabled() -> bool:
+    return bool(
+        PIPELINE_FLAGS.get("inline_scoring_enabled", False)
+        or pipeline_job_enabled("signal_scoring")
+    )
+
+
+def get_dashboard_ui_config() -> Dict:
+    """Feature flags exposed to the dashboard UI (tabs hide stale data when off)."""
+    sync_on = bool(PIPELINE_FLAGS.get("sync_enabled", True))
+    signal_on = _signal_scoring_enabled()
+    notif_on = bool(PIPELINE_FLAGS.get("notifications_enabled", False))
+    return {
+        "signal_scoring": signal_on,
+        "notifications": notif_on,
+        "sync": sync_on,
+        "features": {
+            "active-signals": {
+                "enabled": signal_on,
+                "label": "Signals",
+                "reason": (
+                    "Composite signal scoring is disabled (PIPELINE_JOB_SIGNAL_SCORING / "
+                    "PIPELINE_INLINE_SCORING_ENABLED). No new BUY/HOLD/SELL ratings are computed."
+                ),
+            },
+            "signal-scores": {
+                "enabled": signal_on,
+                "label": "Scores",
+                "reason": (
+                    "Composite signal scoring is disabled. The Scores tab would run heavy "
+                    "calculations or show outdated ratings."
+                ),
+            },
+            "alerts": {
+                "enabled": notif_on,
+                "label": "Alerts",
+                "reason": (
+                    "Notifications are disabled (PIPELINE_NOTIFICATIONS_ENABLED). "
+                    "No new alerts are generated."
+                ),
+            },
+            "actions": {
+                "enabled": sync_on,
+                "label": "Actions",
+                "reason": "Filing sync is disabled (PIPELINE_SYNC_ENABLED).",
+                "note": (
+                    "Live corporate filing activity from sync — insider trades, dividends, "
+                    "results, etc. Uses filing classification, not composite signal scoring."
+                ),
+            },
+        },
+    }
+
+
 app = Flask(__name__, static_folder=str(BASE_DIR / 'dashboard/static'), template_folder=str(BASE_DIR / 'dashboard/templates'))
 app.json_provider_class = ISTJSONProvider
 app.json = ISTJSONProvider(app)
@@ -383,7 +439,7 @@ _JOB_META = {
     'sync_cycle': {
         'name': 'Sync Cycle',
         'icon': '🔄',
-        'schedule': 'Every 5 minutes',
+        'schedule': 'Every 45 minutes',
         'description': 'Downloads RSS feeds from NSE/BSE, parses filing documents, deduplicates records, stores snapshots to the database, and scores buy/sell signals for all active stocks.',
         'healthy_min': 10, 'warning_min': 20,
     },
@@ -1084,7 +1140,17 @@ def get_alerts_history() -> List[str]:
 def dashboard():
     """Main dashboard page"""
     stats = get_system_stats()
-    return render_template('dashboard.html', stats=stats)
+    return render_template(
+        'dashboard.html',
+        stats=stats,
+        pipeline_ui=get_dashboard_ui_config(),
+    )
+
+
+@app.route('/api/pipeline-config')
+def api_pipeline_config():
+    """Pipeline feature flags for dashboard UI."""
+    return jsonify(get_dashboard_ui_config())
 
 @app.route('/api/signals')
 def api_signals():
@@ -1178,6 +1244,14 @@ def api_alerts():
 @app.route('/api/notifications', methods=['GET'])
 def api_notifications_get():
     """Get notification history from DB"""
+    if not PIPELINE_FLAGS.get("notifications_enabled", False):
+        cfg = get_dashboard_ui_config()["features"]["alerts"]
+        return jsonify({
+            'disabled': True,
+            'reason': cfg["reason"],
+            'notifications': [],
+            'total': 0,
+        })
     try:
         limit = min(int(request.args.get('limit', 100)), 500)
         conn = get_db_connection()
@@ -1206,6 +1280,8 @@ def api_notifications_get():
 @app.route('/api/notifications', methods=['POST'])
 def api_notifications_post():
     """Save a notification to DB (skips if identical title+message exists within last hour)"""
+    if not PIPELINE_FLAGS.get("notifications_enabled", False):
+        return jsonify({'error': 'Notifications are disabled in PIPELINE_FLAGS'}), 403
     try:
         data = request.get_json()
         if not data or not data.get('title') or not data.get('message'):
@@ -1338,6 +1414,17 @@ def api_signal_scores():
     """Compute composite signal scores for all tracked symbols with pagination.
     Results are cached for SIGNAL_SCORES_CACHE_TTL seconds to avoid re-scoring
     760+ symbols on every refresh. Cache is bypassed when search is active."""
+    if not _signal_scoring_enabled():
+        cfg = get_dashboard_ui_config()["features"]["signal-scores"]
+        return jsonify({
+            'disabled': True,
+            'reason': cfg["reason"],
+            'data': [],
+            'total': 0,
+            'page': 1,
+            'per_page': 50,
+            'total_pages': 0,
+        })
     try:
         page = int(request.args.get('page', 1))
         per_page = int(request.args.get('per_page', 50))
@@ -1633,6 +1720,17 @@ def api_action_feed():
     Params: symbol, categories (comma-sep), days (7/30/90/180/365), page, per_page, search.
     Tier routing: 0-7d → raw_5min_snapshots, 7-90d → archive_daily, 90-180d → archive_weekly,
     180-365d → archive_quarterly."""
+    if not PIPELINE_FLAGS.get("sync_enabled", True):
+        cfg = get_dashboard_ui_config()["features"]["actions"]
+        return jsonify({
+            'disabled': True,
+            'reason': cfg["reason"],
+            'data': [],
+            'total': 0,
+            'page': 1,
+            'per_page': 50,
+            'total_pages': 0,
+        })
     try:
         symbol = (request.args.get('symbol', '') or '').strip().upper()
         categories_param = (request.args.get('categories', '') or '').strip()
@@ -2129,6 +2227,15 @@ def api_health():
 @app.route('/api/active-signals')
 def api_active_signals():
     """Return today's BUY/STRONG_BUY signals and EXIT candidates from signal_history."""
+    if not _signal_scoring_enabled():
+        cfg = get_dashboard_ui_config()["features"]["active-signals"]
+        return jsonify({
+            'disabled': True,
+            'reason': cfg["reason"],
+            'signals': [],
+            'exits': [],
+            'type_counts': {},
+        })
     try:
         import json as _json
         conn = get_db_connection()
@@ -2381,6 +2488,8 @@ def api_trigger_job(job_id):
     valid_jobs = set(_JOB_META.keys())
     if job_id not in valid_jobs:
         return jsonify({'error': f'Unknown job: {job_id}'}), 400
+    if not pipeline_job_enabled(job_id):
+        return jsonify({'error': f'Job {job_id} is disabled in PIPELINE_FLAGS'}), 403
     try:
         conn = get_db_connection()
         cursor = conn.cursor()
@@ -2738,12 +2847,8 @@ def api_price_history(symbol):
 
 @app.route('/api/upcoming-events')
 def api_upcoming_events():
-    """Return upcoming corporate events extracted from raw_5min_snapshots.
-    Parses 'Meeting Date: DD-Mon-YYYY' from description and dividend_ex_date.
-    Returns events grouped by date for next <days> calendar days."""
-    import re as _re
-    from datetime import date as _date, timedelta as _td
-    from itertools import groupby as _groupby
+    """Return upcoming corporate events for the next N calendar days (IST)."""
+    from exports.events_export import fetch_upcoming_event_rows, build_upcoming_events
 
     try:
         days = int(request.args.get('days', 30))
@@ -2751,269 +2856,129 @@ def api_upcoming_events():
     except (ValueError, TypeError):
         days = 30
 
-    # Event filing categories to include
-    EVENT_CATEGORIES = [
-        'Board Meeting', 'Board Meeting - Key Agenda',
-        'Financial Results', 'Financial Results - Profit/Growth', 'Financial Results - Loss/Decline',
-        'Dividend', 'Dividend - Final', 'Dividend - Interim',
-        'Analyst/Investor Meet', 'Stock Split', 'Stock Split/Bonus', 'Buyback',
-        'General Meeting',
-    ]
-
-    # Category → display group
-    CATEGORY_GROUP = {
-        'Board Meeting': 'Board Meeting',
-        'Board Meeting - Key Agenda': 'Board Meeting',
-        'Financial Results': 'Financial Results',
-        'Financial Results - Profit/Growth': 'Financial Results',
-        'Financial Results - Loss/Decline': 'Financial Results',
-        'Dividend': 'Dividend',
-        'Dividend - Final': 'Dividend',
-        'Dividend - Interim': 'Dividend',
-        'Analyst/Investor Meet': 'Investor Meet',
-        'Stock Split': 'Corporate Action',
-        'Stock Split/Bonus': 'Corporate Action',
-        'Buyback': 'Corporate Action',
-        'General Meeting': 'General Meeting',
-    }
-
-    CATEGORY_ICON = {
-        'Board Meeting': '🏛',
-        'Financial Results': '📊',
-        'Dividend': '💰',
-        'Investor Meet': '👥',
-        'Corporate Action': '⚡',
-        'General Meeting': '🏢',
-    }
-
-    DATE_PATTERN = _re.compile(
-        r'[Mm]eeting\s*[Dd]ate\s*[:\-]?\s*(\d{1,2}[-/ ][A-Za-z]{3}[-/ ]\d{4})',
-        _re.IGNORECASE
-    )
-    DATE_FORMATS = ['%d-%b-%Y', '%d/%b/%Y', '%d %b %Y']
-
-    def _parse_date(s):
-        for fmt in DATE_FORMATS:
-            try:
-                return datetime.strptime(s.strip(), fmt).date()
-            except Exception:
-                pass
-        return None
-
-    # "April 29, 2026" / "April 29th, 2026" — US/month-first format used in conference call notices
-    US_DATE_PATTERN = _re.compile(
-        r'\b((?:January|February|March|April|May|June|July|August|September|October|November|December)'
-        r'\s+\d{1,2}(?:st|nd|rd|th)?,?\s+\d{4})\b',
-        _re.IGNORECASE
-    )
-    def _parse_us_date(s):
-        norm = _re.sub(r'(\d+)(?:st|nd|rd|th)\b', r'\1', s.strip(), _re.IGNORECASE)
-        norm = norm.replace(',', '').strip()
-        try:
-            return datetime.strptime(norm, '%B %d %Y').date()
-        except Exception:
-            return None
-
-    TIME_PATTERNS = [
-        # "Time: 10:30 AM" / "Time - 10:30 AM IST"
-        _re.compile(r'[Tt]ime\s*[:\-]\s*(\d{1,2}:\d{2}(?::\d{2})?\s*(?:[AP]\.?M\.?)?(?:\s*(?:IST|\(IST\)))?)', _re.IGNORECASE),
-        # "at 01:00 PM (IST)" — typical conference call phrasing
-        _re.compile(r'\bat\s+(\d{1,2}:\d{2}(?::\d{2})?\s*(?:[AP]\.?M\.?)?(?:\s*(?:IST|\(IST\)))?)', _re.IGNORECASE),
-        # plain "10:30 AM" with mandatory AM/PM
-        _re.compile(r'\b(\d{1,2}:\d{2}(?::\d{2})?\s*(?:AM|PM|A\.M\.|P\.M\.))', _re.IGNORECASE),
-    ]
-    END_TIME_PATTERNS = [
-        _re.compile(r'[Ee]nd\s*[Tt]ime\s*[:\-]\s*(\d{1,2}:\d{2}(?::\d{2})?\s*(?:[AP]\.?M\.?)?(?:\s*IST)?)', _re.IGNORECASE),
-        _re.compile(r'\d{1,2}:\d{2}(?::\d{2})?\s*(?:[AP]\.?M\.?)?\s*(?:to|till|until|upto|\u2013|\u2014|-)\s*(\d{1,2}:\d{2}(?::\d{2})?\s*(?:[AP]\.?M\.?)?(?:\s*IST)?)', _re.IGNORECASE),
-    ]
-
     try:
         conn = get_db_connection()
         cursor = conn.cursor()
-        cursor.execute(
-            """SELECT id, symbol, title, description, filing_category, pub_date,
-                       dividend_ex_date, link, corporate_action,
-                       event_date, event_time, event_end_time, source_file,
-                       filing_content
-                FROM upcoming_events
-                WHERE (
-                    -- Records with a stored event_date: fetch all upcoming ones
-                    (event_date IS NOT NULL AND event_date >= DATEADD(day, -1, CAST(GETDATE() AS DATE)))
-                    -- Records with a dividend ex-date: same
-                    OR (dividend_ex_date IS NOT NULL AND dividend_ex_date >= DATEADD(day, -1, CAST(GETDATE() AS DATE)))
-                    -- Records without stored dates: use 6-month pub_date window for regex fallback
-                    OR (event_date IS NULL AND dividend_ex_date IS NULL AND pub_date >= DATEADD(month, -6, GETDATE()))
-                )
-                ORDER BY pub_date DESC"""
-        )
-        rows = _rows_to_dicts(cursor)
+        rows = fetch_upcoming_event_rows(cursor)
         conn.close()
 
-        today = datetime.now(IST_TZ).date()
-        end_date = today + _td(days=days)
-
-        seen = set()   # (symbol, event_date_str, type_group) — dedup key
-        events = []
-
-        for row in rows:
-            symbol = row.get('symbol') or ''
-            description = row.get('description') or ''
-            filing_category = row.get('filing_category') or ''
-            company = row.get('title') or symbol
-            link = row.get('link') or ''
-            pub_date = row.get('pub_date')
-            row_id = row.get('id')
-            source_file = row.get('source_file') or ''
-            filing_content = row.get('filing_content') or ''
-            type_group = CATEGORY_GROUP.get(filing_category, filing_category)
-            icon = CATEGORY_ICON.get(type_group, '📋')
-
-            # --- Resolve event_date: stored value → "Meeting Date:" regex → US date format ---
-            stored_event_date = row.get('event_date')
-            stored_event_time = row.get('event_time') or ''
-            stored_event_end_time = row.get('event_end_time') or ''
-            if stored_event_date:
-                event_date = stored_event_date.date() if isinstance(stored_event_date, datetime) else stored_event_date
-            else:
-                event_date = None
-                for _search_text in (description, filing_content):
-                    if not _search_text:
-                        continue
-                    m = DATE_PATTERN.search(_search_text)
-                    if m:
-                        event_date = _parse_date(m.group(1))
-                        if event_date:
-                            break
-                    um = US_DATE_PATTERN.search(_search_text)
-                    if um:
-                        event_date = _parse_us_date(um.group(1))
-                        if event_date:
-                            break
-
-            # --- Resolve event_time: stored → fallback regex on description then filing_content ---
-            resolved_event_time = stored_event_time
-            if not resolved_event_time:
-                for _search_text in (description, filing_content):
-                    if not _search_text:
-                        continue
-                    for _tp in TIME_PATTERNS:
-                        _tm = _tp.search(_search_text)
-                        if _tm:
-                            resolved_event_time = _tm.group(1).strip()
-                            break
-                    if resolved_event_time:
-                        break
-
-            # --- Resolve event_end_time: stored → fallback regex on description then filing_content ---
-            resolved_event_end_time = stored_event_end_time
-            if not resolved_event_end_time:
-                for _search_text in (description, filing_content):
-                    if not _search_text:
-                        continue
-                    for _ep in END_TIME_PATTERNS:
-                        _em = _ep.search(_search_text)
-                        if _em:
-                            _et = _em.group(1).strip()
-                            if _et != resolved_event_time:
-                                resolved_event_end_time = _et
-                            break
-                    if resolved_event_end_time:
-                        break
-
-            if event_date and today <= event_date <= end_date:
-                key = (symbol, str(event_date), type_group)
-                if key not in seen:
-                    seen.add(key)
-                    # Agenda = text before the first "|" separator
-                    agenda_raw = description.split('|')[0].strip() if '|' in description else description[:120].strip()
-                    agenda_raw = _re.sub(r'\s*[Mm]eeting\s*[Dd]ate.*$', '', agenda_raw).strip()
-                    events.append({
-                        'id': row_id,
-                        'symbol': symbol,
-                        'company': company,
-                        'event_date': str(event_date),
-                        'event_time': resolved_event_time,
-                        'event_end_time': resolved_event_end_time,
-                        'event_type': type_group,
-                        'filing_category': filing_category,
-                        'agenda': agenda_raw or type_group,
-                        'icon': icon,
-                        'link': link,
-                        'source_file': source_file,
-                        'announced_date': pub_date.strftime('%d-%b-%Y') if isinstance(pub_date, datetime) else str(pub_date or ''),
-                        'is_today': event_date == today,
-                        'days_away': (event_date - today).days,
-                    })
-
-            # --- Secondary: dividend ex-date field ---
-            ex_date_raw = row.get('dividend_ex_date')
-            if ex_date_raw:
-                ex_dt = ex_date_raw.date() if isinstance(ex_date_raw, datetime) else ex_date_raw
-                try:
-                    if isinstance(ex_dt, type(today)) and today <= ex_dt <= end_date:
-                        key = (symbol, str(ex_dt), 'Dividend Ex-Date')
-                        if key not in seen:
-                            seen.add(key)
-                            div_info = (row.get('corporate_action') or '').strip() or 'Dividend ex-date'
-                            events.append({
-                                'id': row_id,
-                                'symbol': symbol,
-                                'company': company,
-                                'event_date': str(ex_dt),
-                                'event_time': '',
-                                'event_end_time': '',
-                                'event_type': 'Dividend Ex-Date',
-                                'filing_category': filing_category,
-                                'agenda': div_info,
-                                'icon': '💰',
-                                'link': link,
-                                'source_file': source_file,
-                                'announced_date': pub_date.strftime('%d-%b-%Y') if isinstance(pub_date, datetime) else str(pub_date or ''),
-                                'is_today': ex_dt == today,
-                                'days_away': (ex_dt - today).days,
-                            })
-                except Exception:
-                    pass
-
-        events.sort(key=lambda e: (e['event_date'], e['symbol']))
-
-        # Group by date
-        grouped = {}
-        for ev in events:
-            grouped.setdefault(ev['event_date'], []).append(ev)
-
-        _DAY_NAMES = {0: 'Monday', 1: 'Tuesday', 2: 'Wednesday', 3: 'Thursday',
-                      4: 'Friday', 5: 'Saturday', 6: 'Sunday'}
-        result_groups = []
-        for d_str in sorted(grouped):
-            try:
-                from datetime import date as _d2
-                d = _d2.fromisoformat(d_str)
-            except Exception:
-                continue
-            days_away = (d - today).days
-            if days_away == 0:
-                label = '🔴 Today — ' + d.strftime('%d %b %Y')
-            elif days_away == 1:
-                label = '🟠 Tomorrow — ' + d.strftime('%d %b %Y')
-            else:
-                label = f'🟡 {_DAY_NAMES.get(d.weekday(), "")} {d.strftime("%d %b %Y")}'
-            result_groups.append({
-                'date': d_str,
-                'label': label,
-                'days_away': days_away,
-                'events': grouped[d_str],
-            })
-
+        result = build_upcoming_events(rows, days=days, include_filing_content=False)
         return jsonify({
-            'days': days,
-            'total_events': len(events),
-            'today': str(today),
-            'groups': result_groups,
+            'days': result['days'],
+            'total_events': result['total_events'],
+            'today': result['today'],
+            'groups': result['groups'],
         })
     except Exception as e:
         logger.error(f"api_upcoming_events error: {e}", exc_info=True)
         return jsonify({'error': str(e), 'days': days, 'total_events': 0, 'groups': []}), 500
+
+
+# ============================================================================
+# EXPORT APIs — publish lists (today/tomorrow events + feed digest)
+# ============================================================================
+
+EVENT_EXPORT_COLUMNS = [
+    'symbol', 'company', 'event_type', 'event_date', 'event_time', 'event_end_time',
+    'agenda', 'filing_category', 'announced_date', 'description', 'pdf_link',
+]
+
+FEED_DIGEST_COLUMNS = [
+    'symbol', 'company_name', 'title', 'filing_category', 'filing_score', 'pub_date',
+    'description', 'pdf_link',
+]
+
+
+@app.route('/api/exports/upcoming-events')
+def api_export_upcoming_events():
+    """Today and tomorrow events with filing text for export."""
+    from exports.events_export import get_today_tomorrow_events
+
+    try:
+        conn = get_db_connection()
+        result = get_today_tomorrow_events(conn, include_filing_content=True)
+        conn.close()
+        return jsonify(result)
+    except Exception as e:
+        logger.error(f"api_export_upcoming_events error: {e}", exc_info=True)
+        return jsonify({'error': str(e), 'events': [], 'groups': [], 'total_events': 0}), 500
+
+
+@app.route('/api/exports/upcoming-events.csv')
+def api_export_upcoming_events_csv():
+    """CSV download for today/tomorrow events."""
+    from exports.events_export import get_today_tomorrow_events
+    from exports.csv_utils import rows_to_csv
+
+    try:
+        conn = get_db_connection()
+        result = get_today_tomorrow_events(conn, include_filing_content=True)
+        conn.close()
+        csv_text = rows_to_csv(result.get('events', []), EVENT_EXPORT_COLUMNS)
+        filename = f"events_today_tomorrow_{result.get('today', 'export')}.csv"
+        return Response(
+            csv_text,
+            mimetype='text/csv',
+            headers={'Content-Disposition': f'attachment; filename="{filename}"'},
+        )
+    except Exception as e:
+        logger.error(f"api_export_upcoming_events_csv error: {e}", exc_info=True)
+        return jsonify({'error': str(e)}), 500
+
+
+@app.route('/api/exports/feed-digest')
+def api_export_feed_digest():
+    """Date-filtered feed digest (max ~50 items) with filing text."""
+    from exports.feed_digest_export import get_feed_digest, parse_feed_digest_params
+
+    try:
+        params = parse_feed_digest_params(request.args)
+        conn = get_db_connection()
+        result = get_feed_digest(
+            conn,
+            from_date=params['from_date'],
+            to_date=params['to_date'],
+            from_time=params['from_time'],
+            to_time=params['to_time'],
+            limit=params['limit'],
+            categories=params['categories'],
+        )
+        conn.close()
+        return jsonify(result)
+    except Exception as e:
+        logger.error(f"api_export_feed_digest error: {e}", exc_info=True)
+        return jsonify({'error': str(e), 'items': [], 'total': 0}), 500
+
+
+@app.route('/api/exports/feed-digest.csv')
+def api_export_feed_digest_csv():
+    """CSV download for date-filtered feed digest."""
+    from exports.feed_digest_export import get_feed_digest, parse_feed_digest_params
+    from exports.csv_utils import rows_to_csv
+
+    try:
+        params = parse_feed_digest_params(request.args)
+        conn = get_db_connection()
+        result = get_feed_digest(
+            conn,
+            from_date=params['from_date'],
+            to_date=params['to_date'],
+            from_time=params['from_time'],
+            to_time=params['to_time'],
+            limit=params['limit'],
+            categories=params['categories'],
+        )
+        conn.close()
+        csv_text = rows_to_csv(result.get('items', []), FEED_DIGEST_COLUMNS)
+        filename = f"feed_digest_{result.get('from_date')}_{result.get('to_date')}.csv"
+        return Response(
+            csv_text,
+            mimetype='text/csv',
+            headers={'Content-Disposition': f'attachment; filename="{filename}"'},
+        )
+    except Exception as e:
+        logger.error(f"api_export_feed_digest_csv error: {e}", exc_info=True)
+        return jsonify({'error': str(e)}), 500
 
 
 @app.route('/api/view-source-file')

@@ -36,6 +36,8 @@ class AlertManager:
         Send alert via enabled channels
         Returns: status dict with results per channel
         """
+        if not self.config.get("enabled_channels"):
+            return {"symbol": symbol, "channels_sent": [], "skipped": "alerts_disabled"}
         results = {
             "symbol": symbol,
             "score": score,

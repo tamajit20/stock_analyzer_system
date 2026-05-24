@@ -14,10 +14,56 @@ const TAB_TO_TABLE = {
     'alerts':         null,  // handled separately by updateAlerts()
     'jobs':           null,  // handled separately by loadJobStatus()
     'upcoming-events': null, // handled separately by loadUpcomingEvents()
+    'export-events': null,
+    'export-feed': null,
 };
 
 let activeTab = 'entries';  // matches the default active tab-btn in HTML
 const DASHBOARD_VIEW_STATE_KEY = 'stockAnalyzer.dashboard.viewState.v1';
+const PIPELINE_UI = window.PIPELINE_UI || { features: {} };
+
+function isFeatureEnabled(tabId) {
+    const cfg = PIPELINE_UI.features && PIPELINE_UI.features[tabId];
+    return !cfg || cfg.enabled !== false;
+}
+
+function featureDisabledReason(tabId) {
+    const cfg = PIPELINE_UI.features && PIPELINE_UI.features[tabId];
+    return (cfg && cfg.reason) || 'This feature is disabled in pipeline configuration.';
+}
+
+function featureEnabledNote(tabId) {
+    const cfg = PIPELINE_UI.features && PIPELINE_UI.features[tabId];
+    return (cfg && cfg.note) || '';
+}
+
+function renderFeatureDisabledHtml(title, reason) {
+    return `<div class="feature-disabled-panel">
+        <h3>${escapeHtml(title)} — disabled</h3>
+        <p>${escapeHtml(reason)}</p>
+        <p class="feature-disabled-footnote">Historical data is hidden while disabled so stale information is not shown.</p>
+    </div>`;
+}
+
+function applyPipelineUiState() {
+    if (!PIPELINE_UI.features) return;
+    Object.entries(PIPELINE_UI.features).forEach(([tabId, cfg]) => {
+        const btn = document.querySelector(`.tab-btn[data-tab="${tabId}"]`);
+        if (!btn) return;
+        if (cfg.enabled === false) {
+            btn.classList.add('feature-disabled-tab');
+            btn.title = cfg.reason || 'Disabled in pipeline config';
+        } else {
+            btn.classList.remove('feature-disabled-tab');
+        }
+    });
+    const actionsNote = document.getElementById('actionsTabNote');
+    if (actionsNote) {
+        const note = featureEnabledNote('actions');
+        actionsNote.style.display = note ? '' : 'none';
+        if (note) actionsNote.textContent = note;
+    }
+}
 
 const API = {
     stats: '/api/stats',
@@ -37,6 +83,10 @@ const API = {
     jobStatus: '/api/job-status',
     triggerJob: '/api/trigger',
     upcomingEvents: '/api/upcoming-events',
+    exportEvents: '/api/exports/upcoming-events',
+    exportEventsCsv: '/api/exports/upcoming-events.csv',
+    exportFeedDigest: '/api/exports/feed-digest',
+    exportFeedDigestCsv: '/api/exports/feed-digest.csv',
 };
 
 // Pagination state for each table
@@ -144,6 +194,8 @@ function refreshActiveTabData() {
     else if (activeTab === 'jobs') loadJobStatus();
     else if (activeTab === 'active-signals') loadActiveSignals();
     else if (activeTab === 'upcoming-events') loadUpcomingEvents();
+    else if (activeTab === 'export-events') loadExportEvents();
+    else if (activeTab === 'export-feed') loadExportFeedDigest();
 }
 
 // Pagination helpers
@@ -202,6 +254,7 @@ document.addEventListener('click', e => {
 });
 
 document.addEventListener('DOMContentLoaded', () => {
+    applyPipelineUiState();
     restoreDashboardViewState();
     setActiveTab(activeTab);
 
@@ -376,6 +429,14 @@ function setupSearchListeners() {
 
 async function updateTableData(table) {
     try {
+        if (table === 'signalScores' && !isFeatureEnabled('signal-scores')) {
+            const tbody = document.getElementById('signalScoresTableBody');
+            if (tbody) {
+                tbody.innerHTML = `<tr><td colspan="12">${renderFeatureDisabledHtml('Scores', featureDisabledReason('signal-scores'))}</td></tr>`;
+            }
+            return;
+        }
+
         const state = paginationState[table];
         const search = searchState[table] || '';
         const searchParam = search ? `&search=${encodeURIComponent(search)}` : '';
@@ -397,6 +458,14 @@ async function updateTableData(table) {
         const url = `${API[table]}?page=${state.page}&per_page=${state.per_page}${searchParam}${extraParams}`;
         const response = await fetch(url);
         let data = await response.json();
+
+        if (table === 'signalScores' && data.disabled) {
+            const tbody = document.getElementById('signalScoresTableBody');
+            if (tbody) {
+                tbody.innerHTML = `<tr><td colspan="12">${renderFeatureDisabledHtml('Scores', data.reason || featureDisabledReason('signal-scores'))}</td></tr>`;
+            }
+            return;
+        }
         
         // Handle both array format and paginated format
         if (Array.isArray(data)) {
@@ -442,12 +511,22 @@ async function updateAll() {
 
         // Only refresh the active tab's table (skip if user has a search active)
         const activeTableKey = TAB_TO_TABLE[activeTab];
-        const tabRefresh = (activeTableKey && !searchState[activeTableKey])
-            ? [updateTableData(activeTableKey)]
-            : (activeTab === 'alerts' ? [updateAlerts()]
-               : (activeTab === 'jobs' ? [loadJobStatus()]
-                  : (activeTab === 'active-signals' ? [loadActiveSignals()]
-                     : (activeTab === 'upcoming-events' ? [loadUpcomingEvents()] : []))));
+        const tabRefresh = [];
+        if (activeTableKey && !searchState[activeTableKey]) {
+            tabRefresh.push(updateTableData(activeTableKey));
+        } else if (activeTab === 'alerts') {
+            tabRefresh.push(updateAlerts());
+        } else if (activeTab === 'jobs') {
+            tabRefresh.push(loadJobStatus());
+        } else if (activeTab === 'active-signals') {
+            tabRefresh.push(loadActiveSignals());
+        } else if (activeTab === 'upcoming-events') {
+            tabRefresh.push(loadUpcomingEvents());
+        } else if (activeTab === 'export-events') {
+            tabRefresh.push(loadExportEvents());
+        } else if (activeTab === 'export-feed') {
+            tabRefresh.push(loadExportFeedDigest());
+        }
 
         await Promise.all([...always, ...tabRefresh]);
         updateLastUpdate();
@@ -1522,9 +1601,22 @@ function initNotifPrefsPanel() {
 
 async function updateAlerts() {
     try {
+        const container = document.getElementById('alertsContainer');
+        if (!isFeatureEnabled('alerts')) {
+            if (container) {
+                container.innerHTML = renderFeatureDisabledHtml('Alerts', featureDisabledReason('alerts'));
+            }
+            return;
+        }
         const response = await fetch(API.alerts + '?limit=200');
         const data = await response.json();
-        const container = document.getElementById('alertsContainer');
+        if (data.disabled) {
+            if (container) {
+                container.innerHTML = renderFeatureDisabledHtml('Alerts', data.reason || featureDisabledReason('alerts'));
+            }
+            return;
+        }
+        if (!container) return;
         if (!data.notifications || data.notifications.length === 0) {
             container.innerHTML = '<div class="loading">No notifications yet</div>';
             return;
@@ -1560,6 +1652,17 @@ async function loadActiveSignals() {
     const exitEl  = document.getElementById('asExitCards');
     const summEl  = document.getElementById('activeSignalsSummary');
     if (!buyEl) return;
+
+    if (!isFeatureEnabled('active-signals')) {
+        const html = renderFeatureDisabledHtml('Signals', featureDisabledReason('active-signals'));
+        if (summEl) summEl.innerHTML = html;
+        buyEl.innerHTML = '';
+        holdEl.innerHTML = '';
+        watchEl.innerHTML = '';
+        exitEl.innerHTML = '';
+        return;
+    }
+
     buyEl.innerHTML = '<div class="as-loading">Loading signals...</div>';
     holdEl.innerHTML = '';
     watchEl.innerHTML = '';
@@ -1567,6 +1670,14 @@ async function loadActiveSignals() {
     try {
         const resp = await fetch('/api/active-signals');
         const data = await resp.json();
+        if (data.disabled) {
+            if (summEl) summEl.innerHTML = renderFeatureDisabledHtml('Signals', data.reason || featureDisabledReason('active-signals'));
+            buyEl.innerHTML = '';
+            holdEl.innerHTML = '';
+            watchEl.innerHTML = '';
+            exitEl.innerHTML = '';
+            return;
+        }
         if (data.error) throw new Error(data.error);
         renderActiveSignals(data);
     } catch (e) {
@@ -2628,6 +2739,19 @@ document.addEventListener('DOMContentLoaded', () => {
             if (_lastUpcomingEventsData) renderUpcomingEvents(_lastUpcomingEventsData);
         });
     }
+
+    const exportEventsRefresh = document.getElementById('exportEventsRefreshBtn');
+    if (exportEventsRefresh) exportEventsRefresh.addEventListener('click', () => loadExportEvents());
+
+    const exportFeedRefresh = document.getElementById('exportFeedRefreshBtn');
+    if (exportFeedRefresh) exportFeedRefresh.addEventListener('click', () => loadExportFeedDigest());
+
+    const exportFeedFrom = document.getElementById('exportFeedFromDate');
+    const exportFeedTo = document.getElementById('exportFeedToDate');
+    const today = todayIsoDate();
+    if (exportFeedFrom && !exportFeedFrom.value) exportFeedFrom.value = today;
+    if (exportFeedTo && !exportFeedTo.value) exportFeedTo.value = today;
+    updateExportFeedCsvLink();
 });
 
 // ============================================================================
@@ -2752,6 +2876,195 @@ function renderUpcomingEvents(data) {
         </tr></thead>
         <tbody>${rows}</tbody>
     </table></div>`;
+}
+
+function todayIsoDate() {
+    const d = new Date();
+    const y = d.getFullYear();
+    const m = String(d.getMonth() + 1).padStart(2, '0');
+    const day = String(d.getDate()).padStart(2, '0');
+    return `${y}-${m}-${day}`;
+}
+
+function buildExportFeedQueryString() {
+    const from = document.getElementById('exportFeedFromDate')?.value || todayIsoDate();
+    const to = document.getElementById('exportFeedToDate')?.value || todayIsoDate();
+    const fromTime = document.getElementById('exportFeedFromTime')?.value || '';
+    const toTime = document.getElementById('exportFeedToTime')?.value || '';
+    const params = new URLSearchParams({ from, to, limit: '50' });
+    if (fromTime) params.set('from_time', fromTime.length === 5 ? fromTime + ':00' : fromTime);
+    if (toTime) params.set('to_time', toTime.length === 5 ? toTime + ':00' : toTime);
+    return params.toString();
+}
+
+function updateExportFeedCsvLink() {
+    const link = document.getElementById('exportFeedCsvBtn');
+    if (link) link.href = `${API.exportFeedDigestCsv}?${buildExportFeedQueryString()}`;
+}
+
+async function loadExportEvents() {
+    const container = document.getElementById('exportEventsContainer');
+    const badge = document.getElementById('exportEventsTotalBadge');
+    const lastRefEl = document.getElementById('exportEventsLastRefreshed');
+    if (!container) return;
+
+    container.innerHTML = '<div class="loading">Loading export events\u2026</div>';
+    if (badge) badge.textContent = '';
+
+    try {
+        const resp = await fetch(API.exportEvents);
+        const data = await resp.json();
+        if (data.error) throw new Error(data.error);
+        if (lastRefEl) lastRefEl.textContent = 'Updated ' + new Date().toLocaleTimeString();
+        renderExportEvents(data);
+    } catch (e) {
+        container.innerHTML = `<div class="as-empty">Error loading export: ${escapeHtml(e.message)}</div>`;
+    }
+}
+
+function exportLinkIconCell(item) {
+    const url = (item.pdf_link || item.link || '').trim();
+    if (!url) return '';
+    return `<a href="${escapeHtml(url)}" target="_blank" rel="noopener" onclick="event.stopPropagation()">&#8599;</a>`;
+}
+
+function exportDescriptionCell(text, maxLen = 140) {
+    const t = (text || '').trim();
+    if (!t) return '';
+    const short = t.length > maxLen ? `${t.substring(0, maxLen)}…` : t;
+    return `<span class="export-desc-cell" title="${escapeHtml(t)}">${escapeHtml(short)}</span>`;
+}
+
+function exportDetailText(item) {
+    return (item.description || item.filing_content || '').trim();
+}
+
+function renderExportEvents(data) {
+    const container = document.getElementById('exportEventsContainer');
+    const badge = document.getElementById('exportEventsTotalBadge');
+    if (!container) return;
+
+    const groups = data.groups || [];
+    const total = data.total_events || 0;
+    if (badge) badge.textContent = `${total} event${total !== 1 ? 's' : ''} (today & tomorrow)`;
+
+    if (total === 0) {
+        container.innerHTML = '<div class="as-empty">No events scheduled for today or tomorrow.</div>';
+        return;
+    }
+
+    const colCount = 10;
+    let rows = '';
+    groups.forEach(group => {
+        const dayCls = group.days_away === 0 ? 'ue-day-row ue-day-today'
+                     : group.days_away === 1 ? 'ue-day-row ue-day-tomorrow' : 'ue-day-row';
+        rows += `<tr class="${dayCls}"><td colspan="${colCount}">${escapeHtml(group.label)}<span class="ue-count-chip">${group.events.length}</span></td></tr>`;
+        group.events.forEach((ev, idx) => {
+            const rowId = `exp-ev-${group.date}-${idx}`;
+            const detailText = exportDetailText(ev);
+            const hasDetail = !!detailText;
+            const canExpand = detailText.length > 280;
+            rows += `<tr class="ue-event-row${canExpand ? ' export-expand-row' : ''}" data-target="${rowId}" style="${canExpand ? 'cursor:pointer' : ''}">
+                <td>${escapeHtml(ev.event_date || '')}</td>
+                <td>${escapeHtml(ev.event_time || '—')}</td>
+                <td>${escapeHtml(ev.symbol || '')}</td>
+                <td title="${escapeHtml(ev.company || '')}">${escapeHtml(ev.company || '')}</td>
+                <td>${escapeHtml(ev.event_type || '')}</td>
+                <td>${escapeHtml(ev.agenda || '')}</td>
+                <td>${escapeHtml(ev.announced_date || '')}</td>
+                <td class="export-desc-col">${exportDescriptionCell(detailText)}</td>
+                <td>${hasDetail ? '&#128196;' : '—'}</td>
+                <td>${exportLinkIconCell(ev)}</td>
+            </tr>`;
+            if (canExpand) {
+                rows += `<tr id="${rowId}" class="export-detail-row" style="display:none"><td colspan="${colCount}"><pre class="export-filing-content">${escapeHtml(detailText)}</pre></td></tr>`;
+            }
+        });
+    });
+
+    container.innerHTML = `<div class="ue-scroll-wrap"><table class="ue-table">
+        <thead><tr>
+            <th>Date</th><th>Time</th><th>Symbol</th><th>Company</th><th>Type</th>
+            <th>Details</th><th>Announced</th><th>Description</th><th>PDF</th><th></th>
+        </tr></thead><tbody>${rows}</tbody></table></div>`;
+
+    container.querySelectorAll('.export-expand-row[data-target]').forEach(row => {
+        row.addEventListener('click', () => {
+            const target = document.getElementById(row.dataset.target);
+            if (target) target.style.display = target.style.display === 'none' ? 'table-row' : 'none';
+        });
+    });
+}
+
+async function loadExportFeedDigest() {
+    const container = document.getElementById('exportFeedContainer');
+    const badge = document.getElementById('exportFeedTotalBadge');
+    const lastRefEl = document.getElementById('exportFeedLastRefreshed');
+    if (!container) return;
+
+    updateExportFeedCsvLink();
+    container.innerHTML = '<div class="loading">Loading feed digest\u2026</div>';
+    if (badge) badge.textContent = '';
+
+    try {
+        const resp = await fetch(`${API.exportFeedDigest}?${buildExportFeedQueryString()}`);
+        const data = await resp.json();
+        if (data.error) throw new Error(data.error);
+        if (lastRefEl) lastRefEl.textContent = 'Updated ' + new Date().toLocaleTimeString();
+        renderExportFeedDigest(data);
+    } catch (e) {
+        container.innerHTML = `<div class="as-empty">Error loading feed digest: ${escapeHtml(e.message)}</div>`;
+    }
+}
+
+function renderExportFeedDigest(data) {
+    const container = document.getElementById('exportFeedContainer');
+    const badge = document.getElementById('exportFeedTotalBadge');
+    if (!container) return;
+
+    const items = data.items || [];
+    if (badge) badge.textContent = `${items.length} item${items.length !== 1 ? 's' : ''} (${data.from_date} to ${data.to_date})`;
+
+    if (items.length === 0) {
+        container.innerHTML = '<div class="as-empty">No matching feed items in this date range.</div>';
+        return;
+    }
+
+    const colCount = 9;
+    let rows = '';
+    items.forEach((item, idx) => {
+        const rowId = `exp-feed-${idx}`;
+        const detailText = exportDetailText(item);
+        const hasDetail = !!detailText;
+        const canExpand = detailText.length > 280;
+        rows += `<tr class="${canExpand ? 'export-expand-row' : ''}" data-target="${rowId}" style="${canExpand ? 'cursor:pointer' : ''}">
+            <td>${escapeHtml(item.pub_date || '')}</td>
+            <td>${escapeHtml(item.symbol || '')}</td>
+            <td title="${escapeHtml(item.company_name || '')}">${escapeHtml(item.company_name || '')}</td>
+            <td>${escapeHtml(item.filing_category || '')}</td>
+            <td>${item.filing_score ?? ''}</td>
+            <td title="${escapeHtml(item.title || '')}">${escapeHtml((item.title || '').substring(0, 80))}${(item.title || '').length > 80 ? '…' : ''}</td>
+            <td class="export-desc-col">${exportDescriptionCell(detailText)}</td>
+            <td>${hasDetail ? '&#128196;' : '—'}</td>
+            <td>${exportLinkIconCell(item)}</td>
+        </tr>`;
+        if (canExpand) {
+            rows += `<tr id="${rowId}" class="export-detail-row" style="display:none"><td colspan="${colCount}"><pre class="export-filing-content">${escapeHtml(detailText)}</pre></td></tr>`;
+        }
+    });
+
+    container.innerHTML = `<div class="ue-scroll-wrap"><table class="ue-table">
+        <thead><tr>
+            <th>Pub Date</th><th>Symbol</th><th>Company</th><th>Category</th>
+            <th>Score</th><th>Title</th><th>Description</th><th>PDF</th><th></th>
+        </tr></thead><tbody>${rows}</tbody></table></div>`;
+
+    container.querySelectorAll('.export-expand-row[data-target]').forEach(row => {
+        row.addEventListener('click', () => {
+            const target = document.getElementById(row.dataset.target);
+            if (target) target.style.display = target.style.display === 'none' ? 'table-row' : 'none';
+        });
+    });
 }
 
 function escapeHtml(text) {
@@ -2997,6 +3310,12 @@ function sourceTierBadge(tier) {
 async function updateActionsTable() {
     const tbody = document.getElementById('actionsTableBody');
     if (!tbody) return;
+
+    if (!isFeatureEnabled('actions')) {
+        tbody.innerHTML = `<tr><td colspan="7">${renderFeatureDisabledHtml('Actions', featureDisabledReason('actions'))}</td></tr>`;
+        return;
+    }
+
     tbody.innerHTML = '<tr><td colspan="7" class="loading">Loading...</td></tr>';
     try {
         const state = paginationState.actions;
@@ -3006,6 +3325,10 @@ async function updateActionsTable() {
         const url = `${API.actionFeed}?page=${state.page}&per_page=${state.per_page}&days=${actionFeedState.days}${catParam}${searchParam}`;
         const resp = await fetch(url);
         const data = await resp.json();
+        if (data.disabled) {
+            tbody.innerHTML = `<tr><td colspan="7">${renderFeatureDisabledHtml('Actions', data.reason || featureDisabledReason('actions'))}</td></tr>`;
+            return;
+        }
         updatePaginationState('actions', {
             page: data.page || 1, per_page: data.per_page || 50,
             total: data.total || 0, total_pages: data.total_pages || 1

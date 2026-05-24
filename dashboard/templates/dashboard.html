@@ -107,6 +107,11 @@
                     <button class="tab-btn" data-tab="alerts">&#x1F514; Alerts</button>
                 </div>
                 <div class="nav-group">
+                    <span class="nav-group-label">&#x1F4E4; Exports</span>
+                    <button class="tab-btn" data-tab="export-events">&#x1F4C5; Events Export</button>
+                    <button class="tab-btn" data-tab="export-feed">&#x1F4F0; Feed Digest</button>
+                </div>
+                <div class="nav-group">
                     <span class="nav-group-label">&#x1F4C2; Data</span>
                     <button class="tab-btn" data-tab="companies">&#x1F3E2; Companies</button>
                     <button class="tab-btn active" data-tab="entries">&#x1F4F0; RSS Entries</button>
@@ -441,7 +446,11 @@
 
             <!-- Actions Tab -->
             <section class="card tab-pane" id="tab-actions">
-                <h2>Action Feed <small style="font-weight:normal;color:#6b7280;font-size:0.6em">(filtered by publication date &mdash; stale re-fetched articles excluded)</small></h2>
+                <h2>Action Feed</h2>
+                <p id="actionsTabNote" class="feature-enabled-note" style="font-size:0.85em;color:#6b7280;margin:-4px 0 12px;">
+                    Corporate filing activity from sync — insider trades, dividends, board meetings, results, etc.
+                    Uses per-filing classification, not composite BUY/HOLD signal scoring.
+                </p>
 
                 <!-- Dividend calendar strip -->
                 <div class="dividend-calendar-strip" id="dividendCalendarStrip">
@@ -717,6 +726,54 @@
                 </div>
             </section>
 
+            <!-- ===== Export: Today/Tomorrow Events ===== -->
+            <section class="card tab-pane" id="tab-export-events">
+                <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;flex-shrink:0;">
+                    <h2 style="margin:0;">&#128197; Events Export (Today &amp; Tomorrow)</h2>
+                    <div style="display:flex;align-items:center;gap:10px;">
+                        <span id="exportEventsLastRefreshed" style="font-size:0.78rem;color:#9ca3af;"></span>
+                        <button class="tab-refresh-btn" id="exportEventsRefreshBtn" title="Refresh">&#8635; Refresh</button>
+                        <a class="tab-refresh-btn" id="exportEventsCsvBtn" href="/api/exports/upcoming-events.csv" download style="text-decoration:none;display:inline-block;">&#128190; Download CSV</a>
+                    </div>
+                </div>
+                <p style="font-size:0.85em;color:#6b7280;margin:0 0 12px;">Corporate events scheduled for today and tomorrow (IST). Click a row to expand extracted filing text.</p>
+                <span id="exportEventsTotalBadge" style="font-size:0.82em;color:#6b7280;display:block;margin-bottom:10px;"></span>
+                <div id="exportEventsContainer">
+                    <div class="loading">Loading export events...</div>
+                </div>
+            </section>
+
+            <!-- ===== Export: Feed Digest ===== -->
+            <section class="card tab-pane" id="tab-export-feed">
+                <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;flex-shrink:0;">
+                    <h2 style="margin:0;">&#128240; Feed Digest Export</h2>
+                    <div style="display:flex;align-items:center;gap:10px;">
+                        <span id="exportFeedLastRefreshed" style="font-size:0.78rem;color:#9ca3af;"></span>
+                        <button class="tab-refresh-btn" id="exportFeedRefreshBtn" title="Refresh">&#8635; Load</button>
+                        <a class="tab-refresh-btn" id="exportFeedCsvBtn" href="#" style="text-decoration:none;display:inline-block;">&#128190; Download CSV</a>
+                    </div>
+                </div>
+                <div style="display:flex;align-items:center;gap:12px;margin-bottom:14px;flex-wrap:wrap;">
+                    <label style="font-size:0.85em;color:#6b7280;">From
+                        <input type="date" id="exportFeedFromDate" style="padding:3px 6px;border:1px solid #d1d5db;border-radius:4px;font-size:0.85em;margin-left:4px;">
+                    </label>
+                    <label style="font-size:0.85em;color:#6b7280;">To
+                        <input type="date" id="exportFeedToDate" style="padding:3px 6px;border:1px solid #d1d5db;border-radius:4px;font-size:0.85em;margin-left:4px;">
+                    </label>
+                    <label style="font-size:0.85em;color:#6b7280;">From time
+                        <input type="time" id="exportFeedFromTime" style="padding:3px 6px;border:1px solid #d1d5db;border-radius:4px;font-size:0.85em;margin-left:4px;">
+                    </label>
+                    <label style="font-size:0.85em;color:#6b7280;">To time
+                        <input type="time" id="exportFeedToTime" style="padding:3px 6px;border:1px solid #d1d5db;border-radius:4px;font-size:0.85em;margin-left:4px;">
+                    </label>
+                    <span id="exportFeedTotalBadge" style="font-size:0.82em;color:#6b7280;"></span>
+                </div>
+                <p style="font-size:0.85em;color:#6b7280;margin:0 0 12px;">Top ~50 high-signal feed items in the date range (board meetings, results, insider trades, etc.). Click a row for full PDF/text content.</p>
+                <div id="exportFeedContainer">
+                    <div class="loading">Set dates and click Load.</div>
+                </div>
+            </section>
+
             </div>
         </div><!-- end main-layout -->
     </div><!-- end app-shell -->
@@ -753,7 +810,8 @@
     </div>
 
     <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script>
-    <script src="{{ url_for('static', filename='dashboard.js') }}?v=38"></script>
-    <script src="{{ url_for('static', filename='notifications.js') }}?v=7"></script>
+    <script>window.PIPELINE_UI = {{ pipeline_ui | tojson }};</script>
+    <script src="{{ url_for('static', filename='dashboard.js') }}?v=43"></script>
+    <script src="{{ url_for('static', filename='notifications.js') }}?v=8"></script>
 </body>
 </html>
